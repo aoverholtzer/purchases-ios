@@ -65,6 +65,7 @@ enum PurchaseStrings {
     case callback_not_found_for_request(request: SKRequest)
     case duplicate_refund_request(details: String)
     case failed_refund_request(details: String)
+    case ineligible_refund_request(details: String)
     case unknown_refund_request_error(details: String)
     case unknown_refund_request_error_type(details: String)
     case unknown_refund_request_status
@@ -77,6 +78,7 @@ enum PurchaseStrings {
     case begin_refund_customer_info_error(entitlementID: String?)
     case missing_cached_customer_info
     case sk2_transactions_update_received_transaction(productID: String)
+    case sk2_queue_receipt_post_waiting_for_purchase(productID: String)
     case transaction_poster_handling_transaction(transactionID: String,
                                                  productID: String,
                                                  transactionDate: Date,
@@ -90,6 +92,11 @@ enum PurchaseStrings {
 
     case unable_to_find_root_view_controller_for_simulated_purchase
     case invalid_quantity(quantity: Int)
+
+    case invalid_seats(seats: Int)
+    case seats_not_supported_for_test_store
+    case seats_and_quantity_not_supported
+    case seats_require_xcode_27_3
 
     // Test Store
     case sync_purchases_simulated_store
@@ -217,7 +224,7 @@ extension PurchaseStrings: LogMessage {
             return "Purchases synced."
 
         case let .purchasing_product(product, package, discount, metadata):
-            var message = "Purchasing Product '\(product.productIdentifier)'"
+            var message = "Purchasing Product '\(product.id)'"
             if let package = package {
                 message += " from package in Offering " +
                 "'\(package.presentedOfferingContext.offeringIdentifier)'"
@@ -292,6 +299,8 @@ extension PurchaseStrings: LogMessage {
             "or already approved: \(details)"
         case .failed_refund_request(let details):
             return "Refund request submission failed: \(details)"
+        case .ineligible_refund_request(let details):
+            return "This transaction is not eligible for a refund request: \(details)"
         case .unknown_refund_request_error_type(let details):
             return "Unknown RefundRequestError type from the AppStore: \(details)"
         case .unknown_refund_request_error(let details):
@@ -321,6 +330,10 @@ extension PurchaseStrings: LogMessage {
 
         case let .sk2_transactions_update_received_transaction(productID):
             return "StoreKit.Transaction.updates: received transaction for product '\(productID)'"
+
+        case let .sk2_queue_receipt_post_waiting_for_purchase(productID):
+            return "StoreKit.Transaction.updates: waiting for in-flight purchase receipt post to finish " +
+            "before posting receipt from the queue for product '\(productID)'"
 
         case let .transaction_poster_handling_transaction(transactionID,
                                                           productID,
@@ -362,6 +375,18 @@ extension PurchaseStrings: LogMessage {
 
         case let .invalid_quantity(quantity):
             return "Quantity must be between 1 and 10, but got \(quantity)."
+
+        case let .invalid_seats(seats):
+            return "Seats must be at least 1, but got \(seats)."
+
+        case .seats_not_supported_for_test_store:
+            return "Multiseat purchases are not supported for Test Store products."
+
+        case .seats_and_quantity_not_supported:
+            return "A purchase cannot contain both quantity and seats."
+
+        case .seats_require_xcode_27_3:
+            return "Multiseat purchases require building your app with Xcode 27.3 or later."
 
         case .sync_purchases_simulated_store:
             return "Syncing purchases not available in Test Store. Returning current CustomerInfo."

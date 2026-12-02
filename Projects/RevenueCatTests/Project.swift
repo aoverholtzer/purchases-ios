@@ -6,7 +6,7 @@ import ProjectDescriptionHelpers
 let project = Project(
     name: "RevenueCatTests",
     organizationName: .revenueCatOrgName,
-    packages: .projectPackages + .adMobPackage,
+    packages: .projectPackages + .adMobPackage + .adsPackage,
     settings: .framework,
     targets: [
 
@@ -24,6 +24,7 @@ let project = Project(
                 "../../Tests/StoreKitUnitTests/TestHelpers/StoreKitTestHelpers.swift",
                 "../../Tests/StoreKitUnitTests/TestHelpers/ImageSnapshot.swift"
             ],
+            resources: ["../../Tests/UnitTests/Checkpoints/delivery_count_cases.json"],
             dependencies: [
                 .revenueCat,
                 .nimble,
@@ -93,7 +94,8 @@ let project = Project(
                 "../../Tests/UnitTests/Misc/**/TestCase.swift",
                 "../../Tests/UnitTests/Misc/**/CustomerInfo+TestExtensions.swift",
                 "../../Tests/UnitTests/Misc/**/XCTestCase+Extensions.swift",
-                "../../Tests/UnitTests/Mocks/**/*.swift"
+                "../../Tests/UnitTests/Mocks/**/*.swift",
+                "../../Tests/UnitTests/Networking/Backend/BackendTestInitializers.swift"
             ],
             resources: [
                 "../../Tests/StoreKitUnitTests/UnitTestsConfiguration.storekit"
@@ -256,6 +258,25 @@ let project = Project(
             metadata: .metadata(tags: ["RevenueCatTests"])
         ),
 
+        .target(
+            name: "PerformanceTests",
+            destinations: .iOS,
+            product: .unitTests,
+            bundleId: "com.revenuecat.PerformanceTests",
+            deploymentTargets: .iOS("15.0"),
+            infoPlist: .extendingDefault(with: ["PerformanceXcodeBuild": "$(XCODE_PRODUCT_BUILD_VERSION)"]),
+            sources: [
+                "../../Tests/PerformanceTests/**/*.swift"
+            ],
+            resources: [
+                "../../Tests/PerformanceTests/Fixtures/*.json"
+            ],
+            dependencies: [
+                .revenueCat
+            ],
+            metadata: .metadata(tags: ["RevenueCatTests"])
+        ),
+
         // MARK: – RevenueCatAdMobTests
         .target(
             name: "RevenueCatAdMobTests",
@@ -276,6 +297,25 @@ let project = Project(
             metadata: .metadata(tags: ["RevenueCatTests"])
         ),
 
+        // MARK: – RevenueCatAdsTests
+        .target(
+            name: "RevenueCatAdsTests",
+            destinations: .iOS,
+            product: .unitTests,
+            bundleId: "com.revenuecat.RevenueCatAdsTests",
+            deploymentTargets: .iOS("15.0"),
+            infoPlist: .default,
+            sources: [
+                "../../AdapterSDKs/RevenueCatAds/Tests/RevenueCatAdsTests/**/*.swift"
+            ],
+            dependencies: [
+                .revenueCat,
+                .revenueCatAds,
+                .prebidMobile
+            ],
+            metadata: .metadata(tags: ["RevenueCatTests"])
+        ),
+
         // MARK: – RevenueCatUITests
         .target(
             name: "RevenueCatUITests",
@@ -292,11 +332,12 @@ let project = Project(
                 .nimble,
                 .snapshotTesting,
                 .ohHTTPStubsSwift
-            ],
+            ] + (Environment.uiTestsHostApp.getBoolean(default: false)
+                ? [.target(name: "UnitTestsHostApp")] : []),
             metadata: .metadata(tags: ["RevenueCatTests"])
         )
 
-    ],
+    ].addingXcodeDeploymentTargetOverrides(),
     schemes: [
 
         .scheme(
@@ -310,8 +351,7 @@ let project = Project(
                     .relativeToRoot("BackendIntegrationTests/BackendIntegrationTests-SK2.xctestplan"),
                     .relativeToRoot("BackendIntegrationTests/BackendIntegrationTests-Offline.xctestplan"),
                     .relativeToRoot("BackendIntegrationTests/BackendIntegrationTests-Other.xctestplan"),
-                    .relativeToRoot("BackendIntegrationTests/BackendIntegrationTests-CustomEntitlements.xctestplan"),
-                    .relativeToRoot("BackendIntegrationTests/BackendIntegrationTests-LoadShedder.xctestplan")
+                    .relativeToRoot("BackendIntegrationTests/BackendIntegrationTests-CustomEntitlements.xctestplan")
                 ]
             ),
             runAction: .runAction(
@@ -325,6 +365,18 @@ let project = Project(
             archiveAction: .archiveAction(configuration: "Release"),
             profileAction: .profileAction(configuration: "Release"),
             analyzeAction: .analyzeAction(configuration: "Debug")
+        ),
+
+        .scheme(
+            name: "PerformanceTests",
+            shared: true,
+            buildAction: .buildAction(targets: ["PerformanceTests"]),
+            testAction: .targets(
+                [.testableTarget(target: "PerformanceTests", parallelization: .disabled)],
+                configuration: "Release",
+                attachDebugger: false,
+                options: .options(coverage: false)
+            )
         ),
 
         .scheme(
@@ -343,6 +395,16 @@ let project = Project(
             buildAction: .buildAction(targets: ["RevenueCatAdMobTests"]),
             testAction: .targets([
                 .testableTarget(target: .init(stringLiteral: "RevenueCatAdMobTests"))
+            ]),
+            runAction: .runAction(configuration: "Debug")
+        ),
+
+        .scheme(
+            name: "RevenueCatAdsTests",
+            shared: true,
+            buildAction: .buildAction(targets: ["RevenueCatAdsTests"]),
+            testAction: .targets([
+                .testableTarget(target: .init(stringLiteral: "RevenueCatAdsTests"))
             ]),
             runAction: .runAction(configuration: "Debug")
         ),

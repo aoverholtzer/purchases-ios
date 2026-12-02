@@ -53,7 +53,7 @@ final class BackendGetRemoteConfigTests: BaseBackendTests {
             ) { _ in completed() }
         }
 
-        expect(self.httpClient.calls.map { $0.request.path as? HTTPRequest.Path }) == [.remoteConfig(domain: "app")]
+        expect(self.httpClient.calls.map { $0.request.path }) == [.remoteConfig(domain: "app")]
         expect(self.httpClient.calls.first?.request.path.relativePath) == "/v1/config/app"
     }
 
@@ -134,9 +134,8 @@ final class BackendGetRemoteConfigTests: BaseBackendTests {
         expect(result).to(beSuccess())
         expect(self.httpClient.calls).to(haveCount(1))
         expect(self.httpClient.calls.first?.request.method.httpMethod) == "GET"
-        expect(self.httpClient.calls.first?.request.path as? HTTPRequest.FallbackPath)
-            == HTTPRequest.FallbackPath.remoteConfig(domain: "app")
-        expect(self.httpClient.calls.first?.request.path.url?.absoluteString)
+        expect(self.httpClient.calls.first?.request.path) == .remoteConfigFallback(domain: "app")
+        expect(self.httpClient.calls.first?.request.path.url(preferIAMPath: false)?.absoluteString)
             == "https://api-production.8-lives-cat.io/v1/config/app"
         expect(self.httpClient.calls.first?.request.requestBody).to(beNil())
     }
@@ -168,7 +167,28 @@ final class BackendGetRemoteConfigTests: BaseBackendTests {
         }
 
         expect(self.httpClient.calls.first?.headers[ETagManager.eTagRequestHeader.rawValue]).to(beNil())
-        expect(self.httpClient.calls.first?.headers[ETagManager.eTagValidationTimeRequestHeader.rawValue]).to(beNil())
+        expect(self.httpClient.calls.first?.headers[ETagManager.lastRefreshTimeRequestHeader.rawValue]).to(beNil())
+    }
+
+    func testGetRemoteConfigSendsLastRefreshTimeWithoutETag() {
+        self.mockSuccessfulResponse()
+        let lastRefreshTime = Date(timeIntervalSince1970: 1_785_309_842)
+        let request = RemoteConfigRequest(
+            fetchContext: .appStart,
+            appUserID: Self.appUserID,
+            lastRefreshTime: lastRefreshTime
+        )
+
+        waitUntil { completed in
+            self.remoteConfigAPI.getRemoteConfig(
+                request: request,
+                isAppBackgrounded: false
+            ) { _ in completed() }
+        }
+
+        expect(self.httpClient.calls.first?.headers[ETagManager.eTagRequestHeader.rawValue]).to(beNil())
+        expect(self.httpClient.calls.first?.headers[HTTPClient.RequestHeader.lastRefreshTime.rawValue])
+            == lastRefreshTime.millisecondsSince1970.description
     }
 
     func testGetRemoteConfigFallbackDoesNotSendSignatureRequestHeaders() {
@@ -185,6 +205,19 @@ final class BackendGetRemoteConfigTests: BaseBackendTests {
         expect(headers?[HTTPClient.RequestHeader.nonce.rawValue]).to(beNil())
         expect(headers?[HTTPClient.RequestHeader.headerParametersForSignature.rawValue]).to(beNil())
         expect(headers?[HTTPClient.RequestHeader.postParameters.rawValue]).to(beNil())
+    }
+
+    func testGetRemoteConfigFallbackDoesNotSendLastRefreshTimeHeader() {
+        self.mockSuccessfulFallbackResponse()
+
+        waitUntil { completed in
+            self.remoteConfigAPI.getRemoteConfigFallback(
+                domain: "app",
+                isAppBackgrounded: false
+            ) { _ in completed() }
+        }
+
+        expect(self.httpClient.calls.first?.headers[HTTPClient.RequestHeader.lastRefreshTime.rawValue]).to(beNil())
     }
 
     func testGetRemoteConfigDoesNotSendSignatureVerificationHeaders() {
@@ -488,7 +521,7 @@ final class BackendGetRemoteConfigTests: BaseBackendTests {
     }
 
     func testGetRemoteConfigReturnsFailedVerificationResultFromHTTPClient() throws {
-        self.mockSuccessfulResponse(verificationResult: .failed)
+        self.mockSuccessfulResponse(verificationResult: .failed(.unknown))
 
         let result: Result<RemoteConfigFetchResult, BackendError>? = waitUntilValue { completed in
             self.remoteConfigAPI.getRemoteConfig(
@@ -501,7 +534,7 @@ final class BackendGetRemoteConfigTests: BaseBackendTests {
         let fetchResult = try XCTUnwrap(result?.value)
 
         expect(fetchResult.container).toNot(beNil())
-        expect(fetchResult.verificationResult) == .failed
+        expect(fetchResult.verificationResult) == .failed(.unknown)
     }
 
     func testGetRemoteConfigNoContentResponseSucceedsWithNoContainer() throws {
@@ -673,7 +706,7 @@ final class BackendGetRemoteConfigTests: BaseBackendTests {
 
     func testGetRemoteConfigFallbackInvalidJSONSendsDecodingError() {
         self.httpClient.mock(
-            requestPath: HTTPRequest.FallbackPath.remoteConfig(domain: "app"),
+            requestPath: .remoteConfigFallback(domain: "app"),
             response: .init(statusCode: .success, body: "not json".asData)
         )
 
@@ -730,7 +763,7 @@ private extension BackendGetRemoteConfigTests {
 
     func mockSuccessfulResponse(
         domain: String = "app",
-        verificationResult: VerificationResult = .defaultValue,
+        verificationResult: SignatureVerificationResult = .notRequested,
         delay: DispatchTimeInterval = .never
     ) {
         self.httpClient.mock(
@@ -746,10 +779,10 @@ private extension BackendGetRemoteConfigTests {
 
     func mockSuccessfulFallbackResponse(
         domain: String = "app",
-        verificationResult: VerificationResult = .defaultValue
+        verificationResult: SignatureVerificationResult = .notRequested
     ) {
         self.httpClient.mock(
-            requestPath: HTTPRequest.FallbackPath.remoteConfig(domain: domain),
+            requestPath: .remoteConfigFallback(domain: domain),
             response: .init(
                 statusCode: .success,
                 body: Self.remoteConfigFallback,

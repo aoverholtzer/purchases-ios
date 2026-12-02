@@ -21,6 +21,7 @@ extension FeatureEventsRequest {
         let version: Int
         var type: EventType
         var appUserID: String
+        var appSessionID: String?
         var paywallID: String?
         var sessionID: String
         var offeringID: String
@@ -68,21 +69,33 @@ extension FeatureEventsRequest.PaywallEvent {
         var placementIdentifier: String?
         var targetingRevision: Int?
         var targetingRuleId: String?
+        var paywallId: String?
+        var workflowId: String?
+        var traceId: String?
 
         /// Returns `nil` if all fields are `nil`.
         init?(
             placementIdentifier: String?,
             targetingRevision: Int?,
-            targetingRuleId: String?
+            targetingRuleId: String?,
+            paywallId: String?,
+            workflowId: String?,
+            traceId: String?
         ) {
             guard placementIdentifier != nil ||
                     targetingRevision != nil ||
-                    targetingRuleId != nil else {
+                    targetingRuleId != nil ||
+                    paywallId != nil ||
+                    workflowId != nil ||
+                    traceId != nil else {
                 return nil
             }
             self.placementIdentifier = placementIdentifier
             self.targetingRevision = targetingRevision
             self.targetingRuleId = targetingRuleId
+            self.paywallId = paywallId
+            self.workflowId = workflowId
+            self.traceId = traceId
         }
 
     }
@@ -108,7 +121,11 @@ extension FeatureEventsRequest.PaywallEvent {
 
         do {
             let paywallEvent = try JSONDecoder.default.decode(PaywallEvent.self, from: jsonData)
-            self.init(decodedPaywallEvent: paywallEvent, appUserID: storedEvent.userID)
+            self.init(
+                decodedPaywallEvent: paywallEvent,
+                appUserID: storedEvent.userID,
+                appSessionID: storedEvent.appSessionID?.uuidString
+            )
         } catch {
             Logger.error(Strings.paywalls.event_cannot_deserialize(error))
             return nil
@@ -116,7 +133,8 @@ extension FeatureEventsRequest.PaywallEvent {
     }
 
     @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
-    private init(decodedPaywallEvent: PaywallEvent, appUserID: String) {
+    // swiftlint:disable:next function_body_length
+    private init(decodedPaywallEvent: PaywallEvent, appUserID: String, appSessionID: String?) {
         let creationData = decodedPaywallEvent.creationData
         let data = decodedPaywallEvent.data
         let exitOfferData = decodedPaywallEvent.exitOfferData
@@ -127,6 +145,7 @@ extension FeatureEventsRequest.PaywallEvent {
             version: Self.version,
             type: decodedPaywallEvent.eventType,
             appUserID: appUserID,
+            appSessionID: appSessionID,
             paywallID: data.paywallIdentifier,
             sessionID: data.sessionIdentifier.uuidString,
             offeringID: data.offeringIdentifier,
@@ -139,7 +158,10 @@ extension FeatureEventsRequest.PaywallEvent {
             presentedOfferingContext: PresentedOfferingContextData(
                 placementIdentifier: data.placementIdentifier,
                 targetingRevision: data.targetingRevision,
-                targetingRuleId: data.targetingRuleId
+                targetingRuleId: data.targetingRuleId,
+                paywallId: data.paywallIdentifier,
+                workflowId: data.workflowId,
+                traceId: data.traceId
             ),
             exitOfferType: exitOfferData?.exitOfferType,
             exitOfferingID: exitOfferData?.exitOfferingIdentifier,
@@ -203,6 +225,7 @@ extension FeatureEventsRequest.PaywallEvent: Encodable {
         case version
         case type
         case appUserID = "appUserId"
+        case appSessionID = "appSessionId"
         case paywallID = "paywallId"
         case sessionID = "sessionId"
         case offeringID = "offeringId"

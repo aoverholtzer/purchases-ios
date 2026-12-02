@@ -66,6 +66,10 @@ final class TestLogHandler {
     }
 
     deinit {
+        self.stopObserving()
+    }
+
+    func stopObserving() {
         Self.sharedHandler.remove(observer: self)
     }
 
@@ -190,6 +194,40 @@ extension TestLogHandler {
         if let expectedCount = expectedCount {
             try await asyncWait(
                 description: "Message '\(message)' expected \(expectedCount) times",
+                timeout: timeout,
+                pollInterval: pollInterval,
+                file: file,
+                line: line
+            ) {
+                self.messagesMatching(condition) == expectedCount
+            }
+        }
+    }
+
+    func verifyMessageIsEventuallyLogged(
+        regexPattern: String,
+        level: LogLevel? = nil,
+        expectedCount: Int? = nil,
+        timeout: NimbleTimeInterval = PollingDefaults.timeout,
+        pollInterval: NimbleTimeInterval = PollingDefaults.pollInterval,
+        file: FileString = #file,
+        line: UInt = #line
+    ) async throws {
+        let condition = Self.regexEntryCondition(pattern: regexPattern, level: level)
+
+        try await asyncWait(
+            description: "Message with pattern '\(regexPattern)' not found. Logged messages: \(self.messages)",
+            timeout: timeout,
+            pollInterval: pollInterval,
+            file: file,
+            line: line
+        ) {
+            self.messages.contains(where: condition)
+        }
+
+        if let expectedCount = expectedCount {
+            try await asyncWait(
+                description: "Message with pattern '\(regexPattern)' expected \(expectedCount) times",
                 timeout: timeout,
                 pollInterval: pollInterval,
                 file: file,

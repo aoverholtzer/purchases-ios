@@ -18,10 +18,12 @@ import Foundation
 enum PaywallsStrings {
 
     case warming_up_eligibility_cache(products: Set<String>)
+    case joining_eligibility_cache_warmup
     case warming_up_images(imageURLs: Set<URL>)
     case warming_up_fonts(fontsURLS: Set<URL>)
     case warming_up_videos(videoURLs: Set<URLWithValidation>)
     case warming_up_workflow(screenCount: Int)
+    case warming_up_web_bundles(screenCount: Int)
     case workflow_resolution_for_asset_prewarming_failed(workflowId: String, error: WorkflowResolutionError)
     case error_fetching_workflows_list(BackendError)
     case error_refreshing_workflow(workflowId: String, error: BackendError)
@@ -78,6 +80,9 @@ extension PaywallsStrings: LogMessage {
         switch self {
         case let .warming_up_eligibility_cache(products):
             return "Warming up intro eligibility cache for \(products.count) products"
+
+        case .joining_eligibility_cache_warmup:
+            return "Joining the in-flight intro eligibility cache warm-up"
 
         case let .warming_up_images(imageURLs):
             return "Warming up paywall images cache: \(imageURLs)"
@@ -171,6 +176,9 @@ extension PaywallsStrings: LogMessage {
 
         case let .warming_up_workflow(screenCount):
             return "Warming up workflow caches for \(screenCount) screen(s)"
+
+        case let .warming_up_web_bundles(screenCount):
+            return "Publishing web bundle URLs for \(screenCount) screen(s)"
 
         case let .workflow_resolution_for_asset_prewarming_failed(workflowId, error):
             return "Unable to resolve workflow '\(workflowId)' for asset prewarming: \(error)"

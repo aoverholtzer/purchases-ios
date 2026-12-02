@@ -16,6 +16,7 @@ import Foundation
 class Backend {
 
     let identity: IdentityAPI
+    let token: TokenAPI
     let offerings: OfferingsAPI
     let webBilling: WebBillingAPI
     let offlineEntitlements: OfflineEntitlementsAPI
@@ -23,6 +24,7 @@ class Backend {
     let internalAPI: InternalAPI
     let customerCenterConfig: CustomerCenterConfigAPI
     let redeemWebPurchaseAPI: RedeemWebPurchaseAPI
+    let externalPurchaseTokenAPI: ExternalPurchaseTokenAPI
     let virtualCurrenciesAPI: VirtualCurrenciesAPI
     let adsAPI: AdsAPI
     let remoteConfigAPI: RemoteConfigAPI
@@ -31,103 +33,117 @@ class Backend {
 
     convenience init(
         systemInfo: SystemInfo,
-        httpClientTimeout: TimeInterval = Configuration.networkTimeoutDefault,
+        httpClientTimeout: NetworkTimeout = .default,
         eTagManager: ETagManager,
+        tokenManager: TokenManager,
         operationDispatcher: OperationDispatcher,
         attributionFetcher: AttributionFetcher,
         offlineCustomerInfoCreator: OfflineCustomerInfoCreator?,
         diagnosticsTracker: DiagnosticsTrackerType?,
         apiSourceProvider: RemoteConfigSourceProviderType?,
+        timeoutManager: HTTPRequestTimeoutManagerType,
+        subscriberDimensionsStore: SubscriberDimensionsStoreType,
         dateProvider: DateProvider = DateProvider()
     ) {
-        let httpClient = HTTPClient(systemInfo: systemInfo,
-                                    eTagManager: eTagManager,
-                                    signing: Signing(apiKey: systemInfo.apiKey, clock: systemInfo.clock),
-                                    diagnosticsTracker: diagnosticsTracker,
-                                    requestTimeout: httpClientTimeout,
-                                    operationDispatcher: OperationDispatcher.default,
-                                    apiSourceProvider: apiSourceProvider)
-        let config = BackendConfiguration(httpClient: httpClient,
+        // A single `apiSourceFailover` shared by every lane's HTTPClient, so they all walk one source
+        // list and one health-check cache; handle tokens keep concurrent unhealthy reports from double-advancing it.
+        let internalSettings = systemInfo.dangerousSettings.internalSettings
+        let apiSourceFailover = apiSourceProvider.map {
+            APISourceFailover(sourceProvider: $0,
+                              healthChecker: SourceHealthChecker(internalSettings: internalSettings))
+        }
+        let factory = BackendLanesFactory(systemInfo: systemInfo,
+                                          eTagManager: eTagManager,
+                                          tokenManager: tokenManager,
+                                          diagnosticsTracker: diagnosticsTracker,
+                                          networkTimeout: httpClientTimeout,
+                                          apiSourceFailover: apiSourceFailover,
+                                          timeoutManager: timeoutManager,
                                           operationDispatcher: operationDispatcher,
-                                          operationQueue: QueueProvider.createBackendQueue(),
-                                          diagnosticsQueue: QueueProvider.createDiagnosticsQueue(),
-                                          systemInfo: systemInfo,
                                           offlineCustomerInfoCreator: offlineCustomerInfoCreator,
                                           dateProvider: dateProvider)
-        let remoteConfigConfig = BackendConfiguration(
-            httpClient: .dedicatedRemoteConfig(systemInfo: systemInfo,
-                                               eTagManager: eTagManager,
-                                               diagnosticsTracker: diagnosticsTracker,
-                                               requestTimeout: httpClientTimeout,
-                                               apiSourceProvider: apiSourceProvider),
-            operationDispatcher: operationDispatcher,
-            operationQueue: QueueProvider.createRemoteConfigQueue(),
-            diagnosticsQueue: QueueProvider.createDiagnosticsQueue(),
-            systemInfo: systemInfo,
-            offlineCustomerInfoCreator: offlineCustomerInfoCreator,
-            dateProvider: dateProvider)
-        self.init(backendConfig: config,
-                  remoteConfigBackendConfig: remoteConfigConfig,
-                  attributionFetcher: attributionFetcher)
+        let lanes = factory.makeLanes(dedicatedLanes: [.remoteConfig, .checkout])
+        self.init(
+            lanes: lanes,
+            attributionFetcher: attributionFetcher,
+            subscriberDimensionsStore: subscriberDimensionsStore
+        )
     }
 
-    convenience init(backendConfig: BackendConfiguration,
-                     remoteConfigBackendConfig: BackendConfiguration? = nil,
-                     attributionFetcher: AttributionFetcher) {
-        let customer = CustomerAPI(backendConfig: backendConfig, attributionFetcher: attributionFetcher)
+    convenience init(
+        lanes: BackendLanes,
+        attributionFetcher: AttributionFetcher,
+        subscriberDimensionsStore: SubscriberDimensionsStoreType
+    ) {
+        let backendConfig = lanes[.default]
+        let customer = CustomerAPI(
+            backendConfig: backendConfig,
+            attributionFetcher: attributionFetcher,
+            subscriberDimensionsStore: subscriberDimensionsStore
+        )
         let identity = IdentityAPI(backendConfig: backendConfig)
+        let token = TokenAPI(backendConfig: backendConfig)
         let offerings = OfferingsAPI(backendConfig: backendConfig)
-        let webBilling = WebBillingAPI(backendConfig: backendConfig)
+        let webBilling = WebBillingAPI(lanes: lanes)
         let offlineEntitlements = OfflineEntitlementsAPI(backendConfig: backendConfig)
         let internalAPI = InternalAPI(backendConfig: backendConfig)
         let customerCenterConfig = CustomerCenterConfigAPI(backendConfig: backendConfig)
         let redeemWebPurchaseAPI = RedeemWebPurchaseAPI(backendConfig: backendConfig)
+        let externalPurchaseTokenAPI = ExternalPurchaseTokenAPI(backendConfig: lanes[.checkout])
         let virtualCurrenciesAPI = VirtualCurrenciesAPI(backendConfig: backendConfig)
         let adsAPI = AdsAPI(backendConfig: backendConfig)
-        let remoteConfigAPI = RemoteConfigAPI(backendConfig: remoteConfigBackendConfig ?? backendConfig)
+        let remoteConfigAPI = RemoteConfigAPI(backendConfig: lanes[.remoteConfig])
 
-        self.init(backendConfig: backendConfig,
+        self.init(lanes: lanes,
                   customerAPI: customer,
                   identityAPI: identity,
+                  tokenAPI: token,
                   offeringsAPI: offerings,
                   webBillingAPI: webBilling,
                   offlineEntitlements: offlineEntitlements,
                   internalAPI: internalAPI,
                   customerCenterConfig: customerCenterConfig,
                   redeemWebPurchaseAPI: redeemWebPurchaseAPI,
+                  externalPurchaseTokenAPI: externalPurchaseTokenAPI,
                   virtualCurrenciesAPI: virtualCurrenciesAPI,
                   adsAPI: adsAPI,
                   remoteConfigAPI: remoteConfigAPI)
     }
 
-    required init(backendConfig: BackendConfiguration,
+    required init(lanes: BackendLanes,
                   customerAPI: CustomerAPI,
                   identityAPI: IdentityAPI,
+                  tokenAPI: TokenAPI,
                   offeringsAPI: OfferingsAPI,
                   webBillingAPI: WebBillingAPI,
                   offlineEntitlements: OfflineEntitlementsAPI,
                   internalAPI: InternalAPI,
                   customerCenterConfig: CustomerCenterConfigAPI,
                   redeemWebPurchaseAPI: RedeemWebPurchaseAPI,
+                  externalPurchaseTokenAPI: ExternalPurchaseTokenAPI,
                   virtualCurrenciesAPI: VirtualCurrenciesAPI,
                   adsAPI: AdsAPI,
                   remoteConfigAPI: RemoteConfigAPI) {
-        self.config = backendConfig
+        self.config = lanes[.default]
 
         self.customer = customerAPI
         self.identity = identityAPI
+        self.token = tokenAPI
         self.offerings = offeringsAPI
         self.webBilling = webBillingAPI
         self.offlineEntitlements = offlineEntitlements
         self.internalAPI = internalAPI
         self.customerCenterConfig = customerCenterConfig
         self.redeemWebPurchaseAPI = redeemWebPurchaseAPI
+        self.externalPurchaseTokenAPI = externalPurchaseTokenAPI
         self.virtualCurrenciesAPI = virtualCurrenciesAPI
         self.adsAPI = adsAPI
         self.remoteConfigAPI = remoteConfigAPI
     }
 
     func clearHTTPClientCaches() {
+        // Every lane's HTTPClient shares one ETagManager, so clearing it through the default lane
+        // clears it for all of them.
         self.config.clearCache()
     }
 
@@ -266,10 +282,11 @@ extension Backend {
 
     enum QueueProvider {
 
-        static func createBackendQueue() -> OperationQueue {
+        static func createQueue(for lane: RequestLane) -> OperationQueue {
             let operationQueue = OperationQueue()
-            operationQueue.name = "RC Backend Queue"
+            operationQueue.name = "RC \(lane.name) Queue"
             operationQueue.maxConcurrentOperationCount = 1
+            operationQueue.qualityOfService = lane.qualityOfService
             return operationQueue
         }
 
@@ -281,33 +298,6 @@ extension Backend {
             return operationQueue
         }
 
-        static func createRemoteConfigQueue() -> OperationQueue {
-            let operationQueue = OperationQueue()
-            operationQueue.name = "RC Remote Config Queue"
-            operationQueue.maxConcurrentOperationCount = 1
-            return operationQueue
-        }
-
-    }
-
-}
-
-private extension HTTPClient {
-
-    static func dedicatedRemoteConfig(
-        systemInfo: SystemInfo,
-        eTagManager: ETagManager,
-        diagnosticsTracker: DiagnosticsTrackerType?,
-        requestTimeout: TimeInterval,
-        apiSourceProvider: RemoteConfigSourceProviderType?
-    ) -> HTTPClient {
-        HTTPClient(systemInfo: systemInfo,
-                   eTagManager: eTagManager,
-                   signing: Signing(apiKey: systemInfo.apiKey, clock: systemInfo.clock),
-                   diagnosticsTracker: diagnosticsTracker,
-                   requestTimeout: requestTimeout,
-                   operationDispatcher: OperationDispatcher.default,
-                   apiSourceProvider: apiSourceProvider)
     }
 
 }
@@ -318,6 +308,13 @@ extension Backend {
 
     var networkTimeout: TimeInterval {
         return self.config.httpClient.timeout
+    }
+
+    var requestTimeoutManagerBaseTimeout: TimeInterval {
+        return self.config.httpClient.requestTimeoutManager.timeout(host: nil,
+                                                                    isFallbackHostRequest: false,
+                                                                    endpointSupportsFallbackURLs: false,
+                                                                    isProxied: false)
     }
 
     var offlineCustomerInfoEnabled: Bool {

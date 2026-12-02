@@ -54,7 +54,8 @@ class TransactionMetadataSyncHelperTests: TestCase {
             deviceCache: self.deviceCache,
             operationDispatcher: MockOperationDispatcher(),
             attributionFetcher: self.attributionFetcher,
-            attributionDataMigrator: MockAttributionDataMigrator()
+            attributionDataMigrator: MockAttributionDataMigrator(),
+            deviceIdentifierCollectionMode: .automatic
         )
 
         let attributionPoster = AttributionPoster(
@@ -98,6 +99,31 @@ class TransactionMetadataSyncHelperTests: TestCase {
         self.helper.syncIfNeeded(allowSharingAppStoreAccount: false)
 
         expect(self.operationDispatcher.invokedDispatchOnWorkerThread) == true
+    }
+
+    func testSyncIfNeededSyncsWhenDispatchedBlockRuns() async {
+        self.operationDispatcher.shouldHoldDispatchOnWorkerThreadBlocks = true
+        self.helper.syncIfNeeded(allowSharingAppStoreAccount: false)
+
+        self.operationDispatcher.heldWorkerThreadBlocks.forEach { $0() }
+
+        await expect(self.transactionPoster.invokedPostRemainingCachedTransactionMetadata.value)
+            .toEventually(beTrue())
+    }
+
+    func testSyncIfNeededDoesNotSyncIfHelperIsReleasedBeforeDispatchedBlockRuns() async {
+        self.operationDispatcher.shouldHoldDispatchOnWorkerThreadBlocks = true
+        self.helper.syncIfNeeded(allowSharingAppStoreAccount: false)
+
+        weak var helper = self.helper
+        self.helper = nil
+
+        expect { helper == nil }.to(beTrue(), description: "TransactionMetadataSyncHelper has leaked")
+
+        self.operationDispatcher.heldWorkerThreadBlocks.forEach { $0() }
+
+        await expect(self.transactionPoster.invokedPostRemainingCachedTransactionMetadata.value)
+            .toNever(beTrue())
     }
 
     func testSyncIfNeededCallsTransactionPoster() async {

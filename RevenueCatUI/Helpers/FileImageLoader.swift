@@ -20,10 +20,12 @@ import SwiftUI
 final class FileImageLoader: ObservableObject {
 
     let fileRepository: FileRepository
-    private(set) var url: URL?
+    @MainActor private(set) var url: URL?
+    private let cachedAlternativeURL: URL?
 
     @MainActor
-    init(fileRepository: FileRepository, url: URL?) {
+    init(fileRepository: FileRepository, url: URL?, cachedAlternativeURL: URL? = nil) {
+        self.cachedAlternativeURL = cachedAlternativeURL
         self.fileRepository = fileRepository
         self.url = url
         self.loadFromCache(url: url)
@@ -33,17 +35,24 @@ final class FileImageLoader: ObservableObject {
 
     @MainActor
     private func loadFromCache(url: URL?) {
-        guard let url = url else {
+        guard self.cachedAlternativeURL == nil, let url = url else {
             return
         }
 
-        let result = fileRepository.getCachedFileURL(
-            for: url,
-            withChecksum: nil
-        )?.asImageAndSize
-
+        let result = self.cachedImage(for: url)
         self.wasLoadedFromCache = result != nil
         self.result = result
+    }
+
+    private func cachedImage(for url: URL) -> Value? {
+        if let result = DecodedImageCache.shared.cachedImageAndSize(for: url) {
+            return result
+        }
+        let result = self.fileRepository.getCachedFileURL(for: url, withChecksum: nil)?.asImageAndSize
+        if let result {
+            DecodedImageCache.shared.cacheImageAndSize(result, for: url)
+        }
+        return result
     }
 
     @Published @MainActor
@@ -65,30 +74,34 @@ final class FileImageLoader: ObservableObject {
         self.loadFromCache(url: url)
     }
 
+    @MainActor
     func load() async {
-        if await self.result != nil {
-            return
-        }
-
-        guard let url = self.url else {
-            return
-        }
+        guard self.result == nil, let url = self.url else { return }
 
         do {
-            let imageInfo = try await self.fileRepository.generateOrGetCachedFileURL(
-                for: url, withChecksum: nil
-            ).asImageAndSize
+            let loaded = try await self.loadImage(for: url)
+            guard !Task.isCancelled, self.url == url else { return }
 
-            guard !Task.isCancelled else {
-                return
-            }
-
-            await MainActor.run {
-                self.result = imageInfo
-            }
+            self.wasLoadedFromCache = loaded.wasLoadedFromCache
+            self.result = loaded.image
         } catch {
             Logger.warning(Strings.image_failed_to_load(url, error))
         }
+    }
+
+    private func loadImage(for url: URL) async throws -> (image: Value?, wasLoadedFromCache: Bool) {
+        if let alternative = self.cachedAlternativeURL,
+           let cached = self.cachedImage(for: alternative) ?? DecodedImageCache.shared.cachedImageAndSize(for: url) {
+            return (cached, true)
+        }
+
+        let file = try await self.fileRepository.generateOrGetCachedFileURL(for: url, withChecksum: nil)
+        guard !Task.isCancelled else { return (nil, false) }
+        let image = file.asImageAndSize
+        if let image {
+            DecodedImageCache.shared.cacheImageAndSize(image, for: url)
+        }
+        return (image, false)
     }
 
 }
@@ -102,7 +115,7 @@ extension URL {
 
 }
 
-/// Process-wide, memory-bounded cache of decoded images keyed by file URL.
+/// Process-wide cache of decoded images keyed by local file and remote URLs.
 ///
 /// Avoids repeated `UIImage(contentsOfFile:)` / `NSImage(contentsOfFile:)` calls
 /// when the same URL is loaded many times (e.g. SwiftUI re-initialising a view's
@@ -116,18 +129,28 @@ final class DecodedImageCache {
 
     private init() {}
 
-    func imageAndSize(for url: URL) -> (Image, CGSize)? {
-        let key = url as NSURL
-
-        if let hit = self.cache.object(forKey: key) {
+    func cachedImageAndSize(for url: URL) -> (Image, CGSize)? {
+        if let hit = self.cache.object(forKey: url as NSURL) {
             return (hit.image, hit.size)
+        }
+
+        return nil
+    }
+
+    func cacheImageAndSize(_ imageAndSize: (Image, CGSize), for url: URL) {
+        self.cache.setObject(Entry(image: imageAndSize.0, size: imageAndSize.1), forKey: url as NSURL)
+    }
+
+    func imageAndSize(for url: URL) -> (Image, CGSize)? {
+        if let hit = self.cachedImageAndSize(for: url) {
+            return hit
         }
 
         guard let decoded = Self.decode(url: url) else {
             return nil
         }
 
-        self.cache.setObject(Entry(image: decoded.0, size: decoded.1), forKey: key)
+        self.cacheImageAndSize(decoded, for: url)
 
         return decoded
     }

@@ -20,6 +20,7 @@ final class GetRewardVerificationStatusOperation: CacheableNetworkOperation {
         let httpClient: HTTPClient
         let appUserID: String
         let clientTransactionID: String
+        let adUnitID: String?
 
     }
 
@@ -94,7 +95,8 @@ private extension GetRewardVerificationStatusOperation {
             method: .get,
             path: .rewardVerificationStatus(
                 appUserID: appUserID,
-                clientTransactionID: clientTransactionID
+                clientTransactionID: clientTransactionID,
+                adUnitID: self.configuration.adUnitID
             )
         )
 
@@ -106,7 +108,10 @@ private extension GetRewardVerificationStatusOperation {
             ) { callback in
                 callback.completion(
                     response
-                        .map { $0.body }
+                        .map {
+                            $0.body.copy(with: $0.verificationResult.result,
+                                         httpResponseOriginalSource: $0.originalSource)
+                        }
                         .mapError(BackendError.networkError)
                 )
             }

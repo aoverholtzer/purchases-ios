@@ -14,11 +14,12 @@
 import Foundation
 
 /// Starts asset prewarming for workflows selected by remote config without making offerings delivery wait for
-/// workflow decoding or asset downloads. Implementations may await the workflow body data needed to enqueue that
-/// work, but the asset-prewarming work itself is fire-and-forget.
+/// workflow decoding, asset downloads, or web-bundle URL publish. Implementations may await the workflow body
+/// data needed to enqueue that work; image/font/video warming and URL publish are fire-and-forget.
 protocol WorkflowAssetPrewarmingType: Sendable {
 
     func scheduleAssetPrewarmingForPrefetchedWorkflows(includingOfferingId: String?) async
+    func publishWebBundleURLs(offerings: Offerings) async
 
 }
 
@@ -47,31 +48,55 @@ class WorkflowManager: WorkflowAssetPrewarmingType {
     private let workflowsConfigProvider: WorkflowsConfigProviderType
     private let paywallCache: PaywallCacheWarmingType?
     private let operationDispatcher: OperationDispatcher
+    private let webBundleURLBatcher: WebBundleURLBatcherType
+    private let workflowPrewarmingDecodeCoordinator: WorkflowPrewarmingDecodeCoordinator
+    private let webBundlePublicationTracker = WorkflowWebBundlePublicationTracker()
 
     init(
         workflowsConfigProvider: WorkflowsConfigProviderType,
         paywallCache: PaywallCacheWarmingType?,
-        operationDispatcher: OperationDispatcher
+        operationDispatcher: OperationDispatcher,
+        webBundleURLBatcher: WebBundleURLBatcherType = WebBundleURLBatcher.shared,
+        workflowPrewarmingDecodeCoordinator: WorkflowPrewarmingDecodeCoordinator = .init()
     ) {
         self.workflowsConfigProvider = workflowsConfigProvider
         self.paywallCache = paywallCache
         self.operationDispatcher = operationDispatcher
+        self.webBundleURLBatcher = webBundleURLBatcher
+        self.workflowPrewarmingDecodeCoordinator = workflowPrewarmingDecodeCoordinator
     }
 
     /// Resolves `workflowId`, or throws the error explaining why it couldn't be resolved: genuinely
     /// missing, malformed, or missing its `ui_config`.
     func getWorkflow(workflowId: String) async throws -> WorkflowDataResult {
+        let result = try await self.workflowData(workflowId: workflowId)
+        self.scheduleAssetPrewarming(for: result)
+        return result
+    }
+
+    /// Same resolution as ``getWorkflow(workflowId:)`` without scheduling asset prewarming, so a caller that
+    /// may end up not presenting the workflow doesn't pay for its assets. Prewarming reads its fonts from
+    /// `uiConfig` rather than from the workflow's screens, so it is not free even for a screenless workflow.
+    /// Callers that go on to present the workflow call ``scheduleAssetPrewarming(for:)`` themselves.
+    func workflowData(workflowId: String) async throws -> WorkflowDataResult {
         switch await self.workflowsConfigProvider.getWorkflow(workflowId: workflowId) {
         case let .success(result):
-            self.scheduleAssetPrewarming(for: result)
             return result
         case .failure(.notFound):
             throw BackendError.workflowNotFound(workflowId: workflowId)
+        case .failure(.configurationUnavailable):
+            throw WorkflowError.configurationUnavailable(workflowId: workflowId)
+        case .failure(.cancelled):
+            throw CancellationError()
         case let .failure(.decodingFailed(error)):
             throw BackendError.workflowDecodingFailed(workflowId: workflowId, error: error)
         case .failure(.uiConfigUnavailable):
             throw WorkflowError.uiConfigUnavailable(workflowId: workflowId)
         }
+    }
+
+    func workflowIds() async -> [String] {
+        return await self.workflowsConfigProvider.workflowIds()
     }
 
     func workflowId(forOfferingId offeringId: String) async -> String? {
@@ -127,8 +152,9 @@ class WorkflowManager: WorkflowAssetPrewarmingType {
                 )
                 guard !hasStartedAssetPrewarming else { continue }
 
-                let resolution = await self.workflowsConfigProvider.decodeCachedWorkflowForAssetPrewarming(
-                    workflowId: workflowId
+                let resolution = await self.workflowPrewarmingDecodeCoordinator.decode(
+                    workflowId: workflowId,
+                    using: self.workflowsConfigProvider
                 )
                 switch resolution {
                 case let .success(result):
@@ -143,16 +169,80 @@ class WorkflowManager: WorkflowAssetPrewarmingType {
         }
     }
 
+    /// Publishes cached workflows for target offerings (current, placements, fallback) in visit order.
+    /// Each workflow is converted to its small screen URL batches before the next workflow is decoded, avoiding
+    /// simultaneous retention of their decoded graphs. Workflows publish once per config generation; failed decodes
+    /// are retried. Cache-only: no blob fetch.
+    func publishWebBundleURLs(offerings: Offerings) async {
+        guard #available(iOS 15.0, macOS 12.0, watchOS 8.0, tvOS 15.0, *) else { return }
+
+        // Contains URL batches extracted from workflows resolved for this publication. Offerings without a workflow
+        // mapping are skipped because only workflow-backed web bundles are prewarmed.
+        var screenURLBatches: [WebBundleScreenURLBatch] = []
+        var resolvedWorkflowIDs: Set<String> = []
+        var claimedWorkflowIDs: Set<String> = []
+        var workflowIDsToMarkPublished: Set<String> = []
+        let configGeneration = self.workflowsConfigProvider.configGeneration
+        for offeringId in WebBundleURLBatcher.targetOfferingIds(from: offerings) {
+            guard let workflowId = await self.workflowsConfigProvider.workflowId(forOfferingId: offeringId) else {
+                continue
+            }
+            guard resolvedWorkflowIDs.insert(workflowId).inserted else { continue }
+            guard await self.webBundlePublicationTracker.claimIfNeeded(
+                workflowId,
+                configGeneration: configGeneration
+            ) else { continue }
+
+            claimedWorkflowIDs.insert(workflowId)
+            let batchResult = await self.webBundleScreenURLBatches(for: workflowId)
+            if case let .success(batches) = batchResult {
+                screenURLBatches.append(contentsOf: batches)
+                workflowIDsToMarkPublished.insert(workflowId)
+            }
+        }
+
+        guard !claimedWorkflowIDs.isEmpty else { return }
+        await webBundleURLBatcher.publish(screenURLBatches)
+        await self.webBundlePublicationTracker.completeClaims(
+            claimedWorkflowIDs,
+            publishedWorkflowIDs: workflowIDsToMarkPublished,
+            configGeneration: configGeneration
+        )
+    }
+
 }
 
 private extension WorkflowManager {
 
-    /// Fire-and-forget pre-download of a resolved workflow's images/videos/fonts. Remote config's own
-    /// blob prefetch only covers the workflow's JSON body, not the assets it references.
+    /// Extracts the small value needed by the URL publisher before releasing the decoded workflow graph.
+    @available(iOS 15.0, macOS 12.0, watchOS 8.0, tvOS 15.0, *)
+    func webBundleScreenURLBatches(
+        for workflowId: String
+    ) async -> Result<[WebBundleScreenURLBatch], WorkflowResolutionError> {
+        switch await self.workflowPrewarmingDecodeCoordinator.decode(
+            workflowId: workflowId,
+            using: self.workflowsConfigProvider
+        ) {
+        case let .success(result):
+            return .success(WebBundleURLBatcher.screenURLBatches(in: result.workflow))
+        case let .failure(error):
+            return .failure(error)
+        }
+    }
+
+}
+
+extension WorkflowManager {
+
+    /// Fire-and-forget web-bundle URL publish, then image/video/font pre-download. URLs go out first so
+    /// present-path cache warming does not wait on downloads when this is the first time the workflow is seen.
+    /// Remote config's own blob prefetch only covers the workflow's JSON body, not the assets it references.
     func scheduleAssetPrewarming(for result: WorkflowDataResult) {
         guard #available(iOS 15.0, macOS 12.0, watchOS 8.0, tvOS 15.0, *), let paywallCache else { return }
 
+        let webBundleURLBatcher = self.webBundleURLBatcher
         self.operationDispatcher.dispatchOnWorkerThread {
+            await webBundleURLBatcher.publish(WebBundleURLBatcher.screenURLBatches(in: result.workflow))
             await paywallCache.prewarmWorkflowAssets(workflow: result.workflow, uiConfig: result.uiConfig)
         }
     }
@@ -162,6 +252,76 @@ private extension WorkflowManager {
 // @unchecked because:
 // - Class is not `final` (it's mocked). This implicitly makes subclasses `Sendable` even if they're not thread-safe.
 extension WorkflowManager: @unchecked Sendable {}
+
+/// Remembers which workflows already had their web-bundle URLs published for the current config.
+private actor WorkflowWebBundlePublicationTracker {
+
+    private var configGeneration: Int?
+    private var claimedWorkflowIDs: Set<String> = []
+    private var publishedWorkflowIDs: Set<String> = []
+
+    func claimIfNeeded(_ workflowId: String, configGeneration: Int) -> Bool {
+        guard self.prepareForConfigGeneration(configGeneration),
+              !self.claimedWorkflowIDs.contains(workflowId),
+              !self.publishedWorkflowIDs.contains(workflowId) else {
+            return false
+        }
+
+        self.claimedWorkflowIDs.insert(workflowId)
+        return true
+    }
+
+    func completeClaims(
+        _ claimedWorkflowIDs: Set<String>,
+        publishedWorkflowIDs: Set<String>,
+        configGeneration: Int
+    ) {
+        guard self.configGeneration == configGeneration else { return }
+        self.claimedWorkflowIDs.subtract(claimedWorkflowIDs)
+        self.publishedWorkflowIDs.formUnion(publishedWorkflowIDs)
+    }
+
+    private func prepareForConfigGeneration(_ configGeneration: Int) -> Bool {
+        guard self.configGeneration.map({ configGeneration >= $0 }) ?? true else { return false }
+        guard self.configGeneration != configGeneration else { return true }
+
+        self.configGeneration = configGeneration
+        self.claimedWorkflowIDs.removeAll()
+        self.publishedWorkflowIDs.removeAll()
+        return true
+    }
+
+}
+
+extension WorkflowStep {
+
+    /// The offering this step presents, from `param_values.offering.identifier`, or from the legacy
+    /// flat `param_values.offering_identifier` value when the nested value is absent.
+    var offeringIdentifier: String? {
+        let nestedIdentifier: AnyDecodable?
+        if case let .object(offering)? = self.paramValues["offering"] {
+            nestedIdentifier = offering["identifier"]
+        } else {
+            nestedIdentifier = nil
+        }
+
+        guard case let .string(identifier)? = nestedIdentifier ?? self.paramValues["offering_identifier"],
+              identifier.isNotEmpty else {
+            return nil
+        }
+        return identifier
+    }
+
+}
+
+extension PublishedWorkflow {
+
+    /// The offering a screen step presents: its own offering, or the offering configured on its screen.
+    @_spi(Internal) public func offeringIdentifier(for step: WorkflowStep) -> String? {
+        return step.offeringIdentifier ?? step.screenId.flatMap { self.screens[$0]?.offeringIdentifier }
+    }
+
+}
 
 extension BackendError {
 

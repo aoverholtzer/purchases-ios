@@ -22,6 +22,83 @@ import XCTest
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 class TextComponentLocalizationTests: TestCase {
 
+    func testLiteralTextDoesNotDependOnPackageOrSelection() throws {
+        let viewModel = try self.makeObservationViewModel(text: "Subscribe")
+        XCTAssertFalse(viewModel.dependsOnPackageContext)
+        XCTAssertFalse(viewModel.dependsOnComponentViewState || viewModel.dependsOnSelectedPackageId)
+    }
+
+    func testPackageVariablesDependOnPackageContext() throws {
+        for text in ["{{ product.price }}", "{{ product.offer_price | uppercase }}", "{{ price }}"] {
+            let viewModel = try self.makeObservationViewModel(text: text)
+            XCTAssertTrue(viewModel.dependsOnPackageContext, text)
+            XCTAssertFalse(viewModel.dependsOnComponentViewState || viewModel.dependsOnSelectedPackageId, text)
+        }
+    }
+
+    func testVariablesInInactiveOverridesDependOnPackageContext() throws {
+        let viewModel = try self.makeObservationViewModel(
+            text: "Subscribe",
+            overrides: [.init(conditions: [.expanded], properties: .init(text: "price_key"))]
+        )
+        XCTAssertTrue(viewModel.dependsOnPackageContext)
+        XCTAssertFalse(viewModel.dependsOnComponentViewState || viewModel.dependsOnSelectedPackageId)
+    }
+
+    func testEligibilityOverridesDependOnPackageContextEvenWithoutVariables() throws {
+        for condition in [PaywallComponent.ExtendedCondition.introOffer, .promoOfferCondition(
+            operator: .equals, value: false
+        )] {
+            let viewModel = try self.makeObservationViewModel(
+                text: "Subscribe",
+                overrides: [.init(extendedConditions: [condition], properties: .init(visible: false))]
+            )
+            XCTAssertTrue(viewModel.dependsOnPackageContext)
+            XCTAssertFalse(viewModel.dependsOnComponentViewState || viewModel.dependsOnSelectedPackageId)
+        }
+    }
+
+    func testSelectionOverridesObserveSelectionWithoutPackageContext() throws {
+        for condition in [PaywallComponent.ExtendedCondition.selected, .selectedPackage(
+            operator: .in, packages: [TestData.annualPackage.identifier]
+        )] {
+            let viewModel = try self.makeObservationViewModel(
+                text: "Subscribe",
+                overrides: [.init(extendedConditions: [condition], properties: .init(visible: false))]
+            )
+            XCTAssertFalse(viewModel.dependsOnPackageContext)
+            XCTAssertEqual(viewModel.dependsOnComponentViewState, condition == .selected)
+            XCTAssertEqual(viewModel.dependsOnSelectedPackageId, condition != .selected)
+        }
+    }
+
+    @MainActor
+    func testTextOnlyOverrideKeepsHiddenComponentHidden() throws {
+        let viewModel = try TextComponentViewModel(
+            localizationProvider: .init(locale: .current, localizedStrings: [
+                "base": .string("Subscribe"),
+                "trial": .string("Start trial")
+            ]),
+            uiConfigProvider: Self.createUIConfigProvider(),
+            component: .init(visible: false, text: "base", color: Self.black, overrides: [
+                .init(conditions: [.introOffer], properties: .init(text: "trial"))
+            ])
+        )
+
+        _ = viewModel.styles(
+            state: .default,
+            condition: .compact,
+            selectedPackageId: nil,
+            packageContext: nil,
+            isEligibleForIntroOffer: true,
+            promoOffer: nil
+        ) { style -> EmptyView in
+            XCTAssertEqual(style.text, "Start trial")
+            XCTAssertFalse(style.visible)
+            return EmptyView()
+        }
+    }
+
     // MARK: - Missing Localization Tests
 
     /// When a text_lid has no localization entry, the view model should not throw
@@ -262,7 +339,10 @@ class TextComponentLocalizationTests: TestCase {
         ]
 
         let viewModel = try TextComponentViewModel(
-            localizationProvider: LocalizationProvider(locale: .current, localizedStrings: localizations),
+            localizationProvider: LocalizationProvider(
+                locale: Locale(identifier: "en_US"),
+                localizedStrings: localizations
+            ),
             uiConfigProvider: try Self.createUIConfigProvider(),
             component: textComponent
         )
@@ -475,6 +555,20 @@ class TextComponentLocalizationTests: TestCase {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let uiConfig = try decoder.decode(UIConfig.self, from: jsonData)
         return UIConfigProvider(uiConfig: uiConfig)
+    }
+
+    private func makeObservationViewModel(
+        text: String,
+        overrides: PaywallComponent.ComponentOverrides<PaywallComponent.PartialTextComponent>? = nil
+    ) throws -> TextComponentViewModel {
+        return try TextComponentViewModel(
+            localizationProvider: .init(locale: .current, localizedStrings: [
+                "text_key": .string(text),
+                "price_key": .string("{{ product.price }}")
+            ]),
+            uiConfigProvider: Self.createUIConfigProvider(),
+            component: .init(text: "text_key", color: Self.black, overrides: overrides)
+        )
     }
 
     private func makeConditionalVisibilityViewModel() throws -> TextComponentViewModel {

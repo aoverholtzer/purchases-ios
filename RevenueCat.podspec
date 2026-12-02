@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name             = "RevenueCat"
-  s.version          = "5.82.0-SNAPSHOT"
+  s.version          = "5.107.0-SNAPSHOT"
   s.summary          = "Subscription and in-app-purchase backend service."
 
   s.description      = <<-DESC
@@ -32,5 +32,5 @@ Pod::Spec.new do |s|
   s.source_files = 'Sources/**/*.swift'
   s.exclude_files = 'Sources/LocalReceiptParsing/ReceiptParser-only-files/**'
   
-  s.resource_bundles = {'RevenueCat' => ['Sources/PrivacyInfo.xcprivacy']}
+  s.resource_bundles = {'RevenueCat' => ['Sources/PrivacyInfo.xcprivacy', 'Sources/Resources/checkpoints']}
 end

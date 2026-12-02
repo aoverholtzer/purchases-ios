@@ -33,8 +33,10 @@ final class PromotionalOfferViewModel: ObservableObject {
     @Published
     private(set) var error: Error?
 
+    @Published
+    private(set) var isPurchasing = false
+
     private var purchasesProvider: CustomerCenterPurchasesType
-    private let loadPromotionalOfferUseCase: LoadPromotionalOfferUseCase
     private let actionWrapper: CustomerCenterActionWrapper
 
     /// Callback to be called when the promotional offer is  purchased
@@ -49,16 +51,24 @@ final class PromotionalOfferViewModel: ObservableObject {
         self.promotionalOfferData = promotionalOfferData
         self.purchasesProvider = purchasesProvider
         self.actionWrapper = actionWrapper
-        self.loadPromotionalOfferUseCase = LoadPromotionalOfferUseCase(purchasesProvider: purchasesProvider)
         self.onPromotionalOfferPurchaseFlowComplete = onPromotionalOfferPurchaseFlowComplete
     }
 
+    func declineOffer() {
+        guard !self.isPurchasing else { return }
+        self.onPromotionalOfferPurchaseFlowComplete?(.declinePromotionalOffer)
+    }
+
     func purchasePromo() async {
+        guard !self.isPurchasing else { return }
         guard let promotionalOffer = self.promotionalOfferData?.promotionalOffer,
               let product = self.promotionalOfferData?.product else {
             Logger.warning(Strings.promo_offer_not_loaded)
             return
         }
+
+        self.isPurchasing = true
+        defer { self.isPurchasing = false }
 
         let productId = product.productIdentifier
         let offerId = promotionalOffer.signedData.identifier
@@ -95,6 +105,11 @@ final class PromotionalOfferViewModel: ObservableObject {
                 self.onPromotionalOfferPurchaseFlowComplete?(.successfullyRedeemedPromotionalOffer(result))
             }
         } catch {
+            if (error as NSError).domain == ErrorCode.errorDomain,
+               (error as NSError).code == ErrorCode.purchaseCancelledError.rawValue {
+                self.onPromotionalOfferPurchaseFlowComplete?(.declinePromotionalOffer)
+                return
+            }
             Logger.error(Strings.promo_offer_purchase_failed(productId, offerId, error))
             self.error = error
             self.onPromotionalOfferPurchaseFlowComplete?(.promotionalCodeRedemptionFailed(error))

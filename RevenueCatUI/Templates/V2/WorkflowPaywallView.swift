@@ -14,6 +14,26 @@ import SwiftUI
 
 #if !os(tvOS)
 
+#if RC_CPU_MEASUREMENT
+@MainActor
+private enum WorkflowNavigationCPU {
+    static var start: (destination: String, ns: UInt64)?
+
+    static func begin(destination: String) {
+        precondition(Thread.isMainThread && self.start == nil)
+        self.start = (destination, clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID))
+    }
+
+    static func end(destination: String?) {
+        guard let start = self.start, start.destination == destination else { return }
+        precondition(Thread.isMainThread)
+        let elapsed = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start.ns
+        self.start = nil
+        FileHandle.standardOutput.write(Data("WORKFLOW_CPU_NS \(start.destination) \(elapsed)\n".utf8))
+    }
+}
+#endif
+
 struct WorkflowPageTransitionState<Page> {
 
     enum Direction {
@@ -188,6 +208,81 @@ private extension WorkflowPageTransitionState.Direction {
 
 }
 
+/// Screen bounds for workflow page transitions. The `GeometryReader` behind them sits inside the
+/// safe area, so the clip mask and the slide distance both come from `screenWidth`. They have to
+/// match: a wider mask shows the off-screen page, a narrower one cuts the page off early.
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+struct WorkflowTransitionGeometry {
+
+    let size: CGSize
+    let safeAreaInsets: EdgeInsets
+
+    /// The whole screen. `size.width` is only the safe-area box the pages lay out in.
+    var screenWidth: CGFloat {
+        return self.size.width + self.safeAreaInsets.leading + self.safeAreaInsets.trailing
+    }
+
+    /// Grows a mask from the safe-area box out to the whole screen. One value per edge, so it also
+    /// works when the insets differ side to side, and in right-to-left layouts.
+    var maskPadding: EdgeInsets {
+        return EdgeInsets(
+            top: -self.safeAreaInsets.top,
+            leading: -self.safeAreaInsets.leading,
+            bottom: -self.safeAreaInsets.bottom,
+            trailing: -self.safeAreaInsets.trailing
+        )
+    }
+
+}
+
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+enum WorkflowPresentationState {
+    case active
+    case displayingError(error: NSError, behavior: WorkflowPresentationErrorBehavior)
+    // The alert clears its error before dismissing, but the presentation must remain failed so
+    // an exit offer cannot be restored during dismissal.
+    case failureReported
+
+    var error: NSError? {
+        guard case let .displayingError(error, _) = self else { return nil }
+        return error
+    }
+
+    var errorBehavior: WorkflowPresentationErrorBehavior? {
+        guard case let .displayingError(_, behavior) = self else { return nil }
+        return behavior
+    }
+
+    var hasFailed: Bool {
+        switch self {
+        case .active, .displayingError(_, .keepCurrentScreen):
+            return false
+        case .displayingError(_, .endFlow), .failureReported:
+            return true
+        }
+    }
+
+    var canReportPresentationError: Bool {
+        guard case .failureReported = self else { return true }
+        return false
+    }
+
+    mutating func updateError(_ error: NSError?) {
+        switch (self, error) {
+        case let (.displayingError(_, behavior), error?):
+            self = .displayingError(error: error, behavior: behavior)
+        case (_, let error?):
+            self = .displayingError(error: error, behavior: .endFlow)
+        case (.displayingError(_, .endFlow), nil):
+            self = .failureReported
+        case (.displayingError(_, .keepCurrentScreen), nil):
+            self = .active
+        case (.active, nil), (.failureReported, nil):
+            break
+        }
+    }
+}
+
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 struct WorkflowPaywallView: View {
 
@@ -196,10 +291,61 @@ struct WorkflowPaywallView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.workflowExitOfferOfferingBinding) private var exitOfferOfferingBinding
     @Environment(\.workflowCompletedInSessionBinding) private var workflowCompletedInSessionBinding
+    @Environment(\.workflowDismissalObserver) private var workflowDismissalObserver
 
     enum DismissalAction: Equatable {
-        case dismissWorkflow
+        case dismissWorkflow(WorkflowDismissalReason)
         case navigateBack
+    }
+
+    private final class PageActions: ObservableObject {
+
+        var view: WorkflowPaywallView?
+
+        lazy var onDismiss: () -> Void = { [weak self] in
+            self?.view?.handleDismiss()
+        }
+
+        lazy var closeWorkflow: () -> Void = { [weak self] in
+            self?.view?.closeWorkflow()
+        }
+
+        lazy var triggerAction: (String) -> Bool = { [weak self] componentId in
+            return self?.view?.handleTriggeredNavigation(componentId: componentId) ?? false
+        }
+
+        lazy var navigateBack: () -> Void = { [weak self] in
+            self?.view?.handleDismiss(dismissalReason: .navigatedBack)
+        }
+
+        lazy var failedToLoadFont: UIConfigProvider.FailedToLoadFont = { [weak self] fontConfig in
+            self?.view?.purchaseHandler.failedToLoadFont(fontConfig)
+        }
+
+    }
+
+    // Own the callbacks outside their target view, so retaining the target cannot retain the owner.
+    private struct PageActionsHost<Content: View>: View {
+
+        @StateObject private var actions = PageActions()
+        let content: (PageActions) -> Content
+
+        var body: some View {
+            self.content(self.actions)
+        }
+
+    }
+
+    private enum PresentationLifecycle {
+
+        case active
+        case hidden
+        case ended
+
+        mutating func hide() {
+            if self == .active { self = .hidden }
+        }
+
     }
 
     private enum Constants {
@@ -213,21 +359,28 @@ struct WorkflowPaywallView: View {
     private let showZeroDecimalPlacePrices: Bool
     private let displayCloseButton: Bool
     private let onDismiss: () -> Void
+    private let onPresentationError: WorkflowPresentationErrorHandler?
+    private let checkpointGateController: CheckpointWorkflowGateController?
+
+    @StateObject private var presentationBridge: PaywallPresentationBridge
+
+    @Environment(\.nativePaywallCloseCoordinator) private var nativeButtonCoordinator
 
     @StateObject private var navigator: WorkflowNavigator
     /// One paywall state store per workflow presentation: all screens read and write the same
     /// store, so values survive screen navigation and reset only when the presentation ends
-    /// (this view, and with it the `@StateObject`, is torn down). Seeded empty for now —
-    /// workflow-root `state` declarations arrive with the workflow wire-format follow-up.
-    @StateObject private var stateStore = PaywallStateStore()
+    /// (this view, and with it the `@StateObject`, is torn down). Seeded from every screen's
+    /// declarations: `PaywallsV2View` suppresses its own store inside a workflow, so nothing else
+    /// seeds this one.
+    @StateObject private var stateStore: PaywallStateStore
     // Held via PromoOfferCacheOwner so this view owns one cache shared across all workflow pages
     // without subscribing to its @Published changes: body only forwards the cache to children.
     // Observing it directly would re-render the whole page ForEach + header overlay on each update.
     @StateObject private var promoOfferCacheOwner: PromoOfferCacheOwner
-    @State private var hasLoggedInvalidState = false
+    @State private var presentationState: WorkflowPresentationState
     /// Owns the per-impression workflow step event state machine (trace id, fire-once flags, gating).
-    /// Created in `init`, so a new presentation (new view identity) yields a fresh `traceId`, matching
-    /// Android's per-impression `workflowTraceId`. Its sequence/gating is unit tested in
+    /// Created in `init`, so a new presentation (new view identity) yields a fresh `traceId`, unless a
+    /// checkpoint passed the one its hit carries. Its sequence/gating is unit tested in
     /// `WorkflowStepEventCoordinatorTests`.
     @State private var stepEventCoordinator: WorkflowStepEventCoordinator
     @State private var transitionState: WorkflowPageTransitionState<RenderedPage>
@@ -238,6 +391,13 @@ struct WorkflowPaywallView: View {
     /// mutates by reference), survives navigating away and back. Also the per-step page cache:
     /// revisiting a step reuses its existing instance, preserving its SwiftUI identity.
     @State private var seenPages: [RenderedPage]
+    /// Placeholder render of the initial branch's fallback screen, shown while `initialTrigger` resolves
+    /// and dropped as soon as the routed step's real page is built.
+    @State private var skeletonPage: RenderedPage?
+    /// Whether a checkpoint's enforced initial gate has not been checked yet, so its page stays unrendered.
+    @State private var isAwaitingEntryGate: Bool
+    @State private var pendingOperationCompletion: WorkflowOperationCompletion = .none
+    @State private var presentationLifecycle: PresentationLifecycle = .active
 
     init(
         context: WorkflowContext,
@@ -246,7 +406,10 @@ struct WorkflowPaywallView: View {
         showZeroDecimalPlacePrices: Bool,
         displayCloseButton: Bool,
         promoOfferCache: PaywallPromoOfferCache?,
-        onDismiss: @escaping () -> Void
+        onDismiss: @escaping () -> Void,
+        presentationBridge: PaywallPresentationBridge = PaywallPresentationBridge(),
+        onPresentationError: WorkflowPresentationErrorHandler? = nil,
+        checkpointGateController: CheckpointWorkflowGateController? = nil
     ) {
         self.context = context
         self.purchaseHandler = purchaseHandler
@@ -254,29 +417,71 @@ struct WorkflowPaywallView: View {
         self.showZeroDecimalPlacePrices = showZeroDecimalPlacePrices
         self.displayCloseButton = displayCloseButton
         self.onDismiss = onDismiss
-        self._navigator = .init(wrappedValue: WorkflowNavigator(workflow: context.workflow))
+        self._presentationBridge = .init(wrappedValue: presentationBridge)
+        self.onPresentationError = onPresentationError
+        self.checkpointGateController = checkpointGateController
+        self._isAwaitingEntryGate = .init(
+            initialValue: checkpointGateController != nil
+                && context.workflow.initialBranch == nil
+                && context.workflow.steps[context.workflow.initialStepId]?.gating?.isEnforced == true
+        )
+        self._navigator = .init(wrappedValue: WorkflowNavigator(
+            workflow: context.workflow,
+            resolveBranch: purchaseHandler.resolveBranch
+        ))
+        self._stateStore = .init(
+            wrappedValue: PaywallStateStore(declarations: Self.mergedStateDeclarations(in: context.workflow))
+        )
         self._promoOfferCacheOwner = .init(wrappedValue: PromoOfferCacheOwner(
             cache: promoOfferCache ?? PaywallPromoOfferCache(
                 subscriptionHistoryTracker: purchaseHandler.subscriptionHistoryTracker
             )
         ))
         let initialStepId = context.workflow.initialStepId
-        let initialPackageInput = Self.buildPackageInput(
-            stepId: initialStepId,
-            context: context,
-            preferredPackage: nil,
-            showZeroDecimalPlacePrices: showZeroDecimalPlacePrices
-        )
-        let initialPage = Self.renderedPage(
-            from: context,
-            stepId: initialStepId,
-            showCloseButton: displayCloseButton,
-            introEligibilityChecker: introEligibilityChecker,
-            packageInput: initialPackageInput
+        var initialPresentationError: NSError?
+        var initialPage: RenderedPage?
+        var skeletonPage: RenderedPage?
+
+        func page(showCloseButton: Bool, skeleton: Bool) -> RenderedPage? {
+            return Self.renderedPage(
+                from: context,
+                stepId: initialStepId,
+                showCloseButton: showCloseButton,
+                introEligibilityChecker: introEligibilityChecker,
+                packageInput: Self.buildPackageInput(
+                    stepId: initialStepId,
+                    context: context,
+                    preferredPackage: nil,
+                    showZeroDecimalPlacePrices: showZeroDecimalPlacePrices
+                ),
+                skeleton: skeleton
+            )
+        }
+
+        if context.workflow.initialBranch != nil {
+            // The placeholder is not interactive, so a close button on it would not respond.
+            skeletonPage = page(showCloseButton: false, skeleton: true)
+        } else {
+            initialPresentationError = Self.presentationError(for: initialStepId, in: context)
+            initialPage = initialPresentationError == nil
+                ? page(showCloseButton: displayCloseButton, skeleton: false)
+                : nil
+            if checkpointGateController != nil,
+               context.workflow.steps[initialStepId]?.gating?.isEnforced == true {
+                skeletonPage = page(showCloseButton: false, skeleton: true)
+            }
+        }
+        self._skeletonPage = .init(wrappedValue: skeletonPage)
+        self._presentationState = .init(
+            initialValue: initialPresentationError.map {
+                .displayingError(error: $0, behavior: .endFlow)
+            } ?? .active
         )
         self._stepEventCoordinator = .init(
             wrappedValue: WorkflowStepEventCoordinator(
                 workflow: context.workflow,
+                traceId: context.traceId ?? UUID().uuidString,
+                workflowBlobRef: context.workflowBlobRef,
                 sink: { [purchaseHandler] event in purchaseHandler.track(event) }
             )
         )
@@ -284,33 +489,68 @@ struct WorkflowPaywallView: View {
         self._transitionState = .init(wrappedValue: .init(currentPage: initialPage))
     }
 
+    /// Whether the first step is audience-routed, so nothing can be rendered until `initialTrigger` lands.
+    private var resolvesInitialStep: Bool {
+        return self.context.workflow.initialBranch != nil
+    }
+
+    /// Merged across all screens so a key declared on a screen the user has not reached yet is
+    /// already seeded; sorted by id so a key two screens declare differently resolves the same way
+    /// every time.
+    static func mergedStateDeclarations(
+        in workflow: PublishedWorkflow
+    ) -> [String: PaywallComponent.StateDeclaration] {
+        var merged: [String: PaywallComponent.StateDeclaration] = [:]
+        for (_, screen) in workflow.screens.sorted(by: { $0.key < $1.key }) {
+            merged.merge(screen.stateDeclarations ?? [:]) { first, _ in first }
+        }
+        return merged
+    }
+
     var body: some View {
-        GeometryReader { proxy in
+        PageActionsHost { pageActions in
+            self.workflowBody(pageActions: pageActions)
+        }
+    }
+
+    private func workflowBody(pageActions: PageActions) -> some View {
+        // Refresh the target without publishing a change to any of the mounted pages.
+        pageActions.view = self
+
+        return GeometryReader { proxy in
+            let geometry = WorkflowTransitionGeometry(
+                size: proxy.size,
+                safeAreaInsets: proxy.safeAreaInsets
+            )
             ZStack {
                 // Render every seen page keyed by its stable per-step snapshot ID so SwiftUI
                 // preserves each subtree's identity (and the state it owns) across navigation.
                 // The current and outgoing pages animate; the rest stay mounted but hidden
                 // off-screen, non-interactive.
-                ForEach(self.seenPages) { page in
-                    self.seenPageView(for: page, proxy: proxy)
+                if !self.isAwaitingEntryGate {
+                    ForEach(self.seenPages) { page in
+                        self.seenPageView(for: page, geometry: geometry, pageActions: pageActions)
+                    }
                 }
 
-                self.workflowHeaderOverlay(proxy: proxy)
+                if let skeletonPage = self.skeletonPage {
+                    self.skeletonPageView(for: skeletonPage, geometry: geometry, pageActions: pageActions)
+                }
+
+                self.workflowHeaderOverlay(geometry: geometry, pageActions: pageActions)
                     .zIndex(2)
 
-                if self.transitionState.currentPage == nil {
-                    Color.clear
-                        .frame(width: 0, height: 0)
-                        .accessibilityHidden(true)
-                        .onAppear {
-                            self.logInvalidWorkflowStateIfNeeded()
-                        }
-                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .transitionClipMask(proxy: proxy)
+            // Window size for window size condition evaluation (e.g. the
+            // workflow header, which renders outside PaywallsV2View's own
+            // measurement).
+            .environment(\.paywallWindowSize, proxy.size)
+            .transitionClipMask(geometry: geometry)
         }
-        .allowsHitTesting(!self.transitionState.isTransitioning)
+        .allowsHitTesting(!self.transitionState.isTransitioning && !self.presentationState.hasFailed)
+        .environment(\.nativePaywallInteractionEnabled,
+                     !self.transitionState.isTransitioning && !self.presentationState.hasFailed)
         .workflowTransitionAnimationCompletion(
             progress: self.transitionState.progress,
             activeTransitionID: self.activeTransitionID,
@@ -323,13 +563,17 @@ struct WorkflowPaywallView: View {
 
             await self.animateTransition(id: activeTransitionID)
         }
+        .modifier(DisplayedOfferingRegistrationModifier(
+            bridge: self.presentationBridge,
+            offering: { self.transitionState.currentPage?.content.offering }
+        ))
         // Re-emitted on every step change because navigator is @StateObject with @Published
-        // currentStepId. The exit offer is resolved synchronously from allOfferings on the
+        // currentStepId. The exit offer is resolved synchronously from the context's offerings on the
         // triggering step; when the user navigates away the value becomes nil, clearing
-        // exitOfferOffering — matching Android's shouldTriggerExitOfferForCurrentStep guard.
+        // exitOfferOffering.
         .preference(
             key: WorkflowExitOfferPreferenceKey.self,
-            value: Self.exitOfferContext(for: self.context, currentStepId: self.navigator.currentStepId)
+            value: self.currentExitOfferContext
         )
         // Write the exit offer directly via the binding injected by PresentingPaywallModifier.
         // This is more reliable than the preference key when the workflow is inside a sheet,
@@ -337,38 +581,39 @@ struct WorkflowPaywallView: View {
         // Must use exitOfferContext(for:currentStepId:), not context.exitOfferOffering, because
         // exitOfferOffering is not step-aware — it is non-nil for any step whenever configured.
         .onAppear {
-            self.syncExitOfferBinding()
-            self.stepEventCoordinator.trackInitialStep(
-                self.navigator.currentStep,
-                hasRenderedPage: self.transitionState.currentPage != nil
-            )
+            self.handleAppear(pageActions: pageActions)
         }
-        // Terminal `stepCompleted` is anchored here, mirroring how `paywall_close` is tracked on
-        // PaywallsV2View.onDisappear. This is the single dismissal signal that catches every path the
-        // workflow can go away — close button, post-purchase auto-dismiss, swipe-to-dismiss on a sheet,
-        // and programmatic parent dismiss — without firing during inner step transitions (the outer
-        // view stays mounted while pages swap).
+        // This catches dismissal paths that do not pass through a workflow failure: close button,
+        // post-purchase auto-dismiss, swipe-to-dismiss on a sheet, and programmatic parent dismiss.
+        // Natural completion and late configuration failure track the same lifecycle before requesting dismissal
+        // or showing an error; the coordinator's fire-once guards prevent duplicate events when this hook runs later.
+        .onChangeOf(self.transitionState.currentPage?.id) { pageID in
+            self.nativeButtonCoordinator?.activatePage(pageID)
+        }
+        .task(id: self.nativeButtonCoordinator.map(ObjectIdentifier.init)) {
+            // Activate after SwiftUI connects the page state, including a host attached later.
+            self.nativeButtonCoordinator?.activatePage(self.transitionState.currentPage?.id)
+        }
         .onDisappear {
-            // Workflow abandonment: fires unless the workflow completed naturally before dismissal.
-            // The completion signal is explicit because UIKit can reset PurchaseHandler before this
-            // view disappears, and restore only completes a workflow when the presenter actually
-            // closes it.
-            self.stepEventCoordinator.trackAbandonment(
-                currentStep: self.navigator.currentStep,
-                hasRenderedPage: self.transitionState.currentPage != nil,
-                hasCompletedInSession: Self.hasCompletedInSession(
-                    hasPurchasedInSession: self.purchaseHandler.hasPurchasedInSession,
-                    hasCompletedWorkflowInSession: self.hasCompletedWorkflowInSession ||
-                        self.workflowCompletedInSessionBinding.wrappedValue
-                )
-            )
-            self.stepEventCoordinator.trackTerminalCompletion(
-                currentStep: self.navigator.currentStep,
-                hasRenderedPage: self.transitionState.currentPage != nil
-            )
+            pageActions.view = nil
+            self.presentationLifecycle.hide()
+            self.checkpointGateController?.cancelEntry()
+            self.nativeButtonCoordinator?.activatePage(nil)
+            self.trackCurrentWorkflowLeft()
+            self.presentationBridge.workflowDidDisappear()
+        }
+        .onChangeOf(self.presentationBridge.hasPendingBackNavigationRequest) { isPending in
+            guard isPending else { return }
+            self.handlePendingBackNavigationRequest()
         }
         .onChangeOf(self.navigator.currentStepId) { _ in
             self.syncExitOfferBinding()
+        }
+        .task {
+            guard self.resolvesInitialStep else { return }
+            await self.navigator.waitForInitialStep()
+            guard !Task.isCancelled else { return }
+            self.startInitialStep()
         }
         // Workflow-level injection: every page (current, outgoing, and hidden-but-mounted) shares
         // this presentation session's state store. PaywallsV2View only creates its own store when
@@ -379,6 +624,28 @@ struct WorkflowPaywallView: View {
         // values every page reads when re-resolving `state` conditions.
         .environment(\.paywallStateValues, self.stateStore.values)
         .environment(\.paywallStateDefaults, self.stateStore.defaults)
+        // The external presenter owns the error, so don't show the built-in alert too.
+        .displayError(
+            self.onPresentationError == nil ? self.workflowPresentationError : .constant(nil),
+            onDismiss: {
+                if self.presentationState.hasFailed {
+                    self.onDismiss()
+                }
+            }
+        )
+        .modifier(PaywallURLEventsModifier(purchaseHandler: self.purchaseHandler))
+        .onReceive(self.purchaseHandler.$actionTypeInProgress.dropFirst()) { action in
+            self.handlePurchaseActionChange(action)
+        }
+        .onReceive(self.purchaseHandler.$sessionPurchaseResult.dropFirst()) { result in
+            self.handleSessionPurchaseResult(result)
+        }
+        .onReceive(self.purchaseHandler.$restoredCustomerInfo.dropFirst()) { restoreResult in
+            self.handleRestoredCustomerInfo(restoreResult)
+        }
+        .onChangeOf(self.pendingOperationCompletion) { completion in
+            self.completeOperationAfterCallbacks(completion)
+        }
     }
 
     // MARK: - Helpers
@@ -403,7 +670,29 @@ struct WorkflowPaywallView: View {
     }
 
     @ViewBuilder
-    private func seenPageView(for page: RenderedPage, proxy: GeometryProxy) -> some View {
+    private func skeletonPageView(
+        for page: RenderedPage,
+        geometry: WorkflowTransitionGeometry,
+        pageActions: PageActions
+    ) -> some View {
+        #if !os(tvOS)
+        self.pageView(for: page, isActive: false, pageActions: pageActions)
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .transitionClipMask(geometry: geometry)
+            .redacted(reason: .placeholder)
+            .environment(\.workflowSkeletonShimmerEnabled, true)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .zIndex(1)
+        #endif
+    }
+
+    @ViewBuilder
+    private func seenPageView(
+        for page: RenderedPage,
+        geometry: WorkflowTransitionGeometry,
+        pageActions: PageActions
+    ) -> some View {
         // current and outgoing animate; every other seen page stays mounted but hidden off-screen
         // so its state is preserved until the user returns to it.
         let isCurrent = page.id == self.transitionState.currentPage?.id
@@ -411,9 +700,15 @@ struct WorkflowPaywallView: View {
         let isHidden = !isCurrent && !isOutgoing
         let transitionRole: WorkflowPageTransitionState<RenderedPage>.PageRole =
             isOutgoing ? .outgoing : .current
-        let pageOffset = isHidden ? 0 : self.transitionState.offset(for: transitionRole, width: proxy.size.width)
+        let pageOffset = Self.pageOffset(
+            isHidden: isHidden,
+            role: transitionRole,
+            transitionState: self.transitionState,
+            geometry: geometry
+        )
 
-        self.pageView(for: page, isActive: isCurrent)
+        self.pageView(for: page, isActive: isCurrent, pageActions: pageActions)
+            .environment(\.nativePaywallPageID, page.id)
             .environment(
                 \.workflowRenderingContext,
                 WorkflowRenderingContext(
@@ -429,11 +724,12 @@ struct WorkflowPaywallView: View {
                         // pair should see the transition flag so they don't react to it off-screen.
                         isTransitioning: isHidden ? false : self.transitionState.isTransitioning
                     ),
-                    pageHeaderSuppressed: self.shouldRenderWorkflowHeaderOverlay
+                    pageHeaderSuppressed: self.shouldRenderWorkflowHeaderOverlay,
+                    canNavigateBack: self.navigator.canNavigateBack
                 )
             )
-            .frame(width: proxy.size.width, height: proxy.size.height)
-            .transitionClipMask(proxy: proxy)
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .transitionClipMask(geometry: geometry)
             .opacity(isHidden ? 0 : 1)
             .offset(x: pageOffset)
             .zIndex(isHidden ? -1 : self.transitionState.zIndex(for: transitionRole))
@@ -441,10 +737,10 @@ struct WorkflowPaywallView: View {
             .accessibilityHidden(isHidden)
     }
 
-    private func pageView(for page: RenderedPage, isActive: Bool) -> some View {
+    private func pageView(for page: RenderedPage, isActive: Bool, pageActions: PageActions) -> some View {
         PaywallsV2View(
             paywallComponents: page.content.paywallComponents,
-            offering: page.content.offering,
+            offering: page.content.renderingOffering,
             purchaseHandler: self.purchaseHandler,
             introEligibilityChecker: self.introEligibilityChecker,
             showZeroDecimalPlacePrices: self.showZeroDecimalPlacePrices,
@@ -452,9 +748,9 @@ struct WorkflowPaywallView: View {
             workflowPackages: page.effectiveWorkflowPackageContext?.packages,
             workflowPromoOfferProductCodes: page.effectiveWorkflowPackageContext?.promoOfferCodesByPackageId,
             displayCloseButton: page.showCloseButton,
-            onDismiss: self.handleDismiss,
-            closeWorkflowAction: self.onDismiss,
-            failedToLoadFont: self.failedToLoadFont,
+            onDismiss: pageActions.onDismiss,
+            closeWorkflowAction: pageActions.closeWorkflow,
+            failedToLoadFont: pageActions.failedToLoadFont,
             colorScheme: self.colorScheme,
             promoOfferCache: self.promoOfferCacheOwner.cache,
             introEligibilityContext: page.introOfferEligibilityContext,
@@ -464,19 +760,21 @@ struct WorkflowPaywallView: View {
             // Gates paywall events: steps tagged as paywalls report; untagged steps fall back to the
             // single-step-fallback rule.
             workflowScreenType: page.screenType,
-            // Workflow attribution on the impression event (#7024), orthogonal to the screen_type gate.
+            // Workflow purchase attribution, orthogonal to the screen_type gate.
             workflowId: self.context.workflow.id,
             stepId: page.stepId,
+            workflowStepType: page.stepType,
+            traceId: self.stepEventCoordinator.traceId,
+            flowEventNames: .init(flowName: self.context.workflow.displayName, screenName: page.screenName),
             isWorkflowSingleStepFallback: page.isSingleStepFallback
         )
         .environment(\.workflowPackageContext, page.effectiveWorkflowPackageContext)
-        .environment(\.workflowTriggerAction, { componentId in
-            return self.handleTriggeredNavigation(componentId: componentId)
-        })
+        .environment(\.workflowTriggerAction, pageActions.triggerAction)
+        .environment(\.workflowNavigateBackHandler, pageActions.navigateBack)
     }
 
     @ViewBuilder
-    private func workflowHeaderOverlay(proxy: GeometryProxy) -> some View {
+    private func workflowHeaderOverlay(geometry: WorkflowTransitionGeometry, pageActions: PageActions) -> some View {
         if self.shouldRenderWorkflowHeaderOverlay {
             ZStack(alignment: .top) {
                 ForEach(self.displayedPages) { displayedPage in
@@ -488,73 +786,161 @@ struct WorkflowPaywallView: View {
                             introOfferEligibilityContext: displayedPage.page.introOfferEligibilityContext,
                             paywallPromoOfferCache: self.promoOfferCacheOwner.cache,
                             showZeroDecimalPlacePrices: self.showZeroDecimalPlacePrices,
-                            onDismiss: self.handleDismiss,
-                            closeWorkflowAction: self.onDismiss,
-                            failedToLoadFont: self.failedToLoadFont,
+                            onDismiss: pageActions.onDismiss,
+                            closeWorkflowAction: pageActions.closeWorkflow,
+                            failedToLoadFont: pageActions.failedToLoadFont,
                             colorScheme: self.colorScheme,
                             horizontalSizeClass: self.horizontalSizeClass,
                             headerOpacity: self.transitionState.headerButtonOpacity(
                                 for: displayedPage.role,
                                 headerTransition: self.headerTransition
-                            )
+                            ),
+                            canNavigateBack: self.navigator.canNavigateBack
                         )
                         .zIndex(displayedPage.role == .current ? 1 : 0)
                     }
                 }
             }
-            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
-            .transitionClipMask(proxy: proxy)
-            .environment(\.safeAreaInsets, proxy.safeAreaInsets)
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+            .transitionClipMask(geometry: geometry)
+            .environment(\.safeAreaInsets, geometry.safeAreaInsets)
             .ignoresSafeArea(edges: .top)
             .allowsHitTesting(false)
         }
     }
 
-    private func failedToLoadFont(_ fontConfig: UIConfig.FontsConfig) {
-        if Purchases.isConfigured {
-            Purchases.shared.failedToLoadFontWithConfig(fontConfig)
-        }
+    private func closeWorkflow() {
+        guard self.presentationLifecycle != .ended else { return }
+        self.presentationLifecycle = .ended
+        self.checkpointGateController?.cancelPendingWork()
+        self.onDismiss()
     }
 
-    private func handleDismiss() {
-        guard !self.transitionState.isTransitioning else {
+    private func handleDismiss(dismissalReason: WorkflowDismissalReason = .close) {
+        guard !self.transitionState.isTransitioning, self.presentationLifecycle == .active else {
             return
         }
 
+        self.checkpointGateController?.cancelEntry()
+        let hasUnresolvedGate = self.checkpointGateController?.hasUnresolvedGate ?? false
         switch Self.dismissalAction(
             canNavigateBack: self.navigator.canNavigateBack,
-            hasPurchasedInSession: self.purchaseHandler.hasPurchasedInSession
+            hasPurchasedInSession: self.purchaseHandler.hasPurchasedInSession,
+            hasUnresolvedGate: hasUnresolvedGate,
+            dismissalReason: dismissalReason
         ) {
-        case .dismissWorkflow:
-            if self.purchaseHandler.hasPurchasedInSession {
-                self.markWorkflowCompletedInSession()
-            }
-            self.onDismiss()
-        case .navigateBack:
-            let fromStep = self.navigator.currentStep
-            guard let destination = self.navigator.backNavigationDestination,
-                  let page = self.renderedPageForBackNavigation(stepId: destination.step.id) else {
+        case let .dismissWorkflow(reason):
+            if self.purchaseHandler.hasPurchasedInSession && !hasUnresolvedGate {
+                self.completeAndDismiss()
                 return
             }
+            if reason == .navigatedBack {
+                self.workflowDismissalObserver?(.navigatedBack)
+            }
+            self.closeWorkflow()
+        case .navigateBack:
+            let fromStep = self.navigator.currentStep
+            guard let destination = self.navigator.backNavigationDestination else {
+                return
+            }
+            self.enterThroughGate(step: destination.step) {
+                guard Self.presentationError(for: destination.step.id, in: self.context) == nil,
+                      let page = self.renderedPageForBackNavigation(stepId: destination.step.id) else {
+                    self.failWorkflowPresentation(for: destination.step.id)
+                    return
+                }
 
-            self.navigator.navigateBack()
-            self.stepEventCoordinator.trackTransition(
-                from: fromStep,
-                to: destination.step,
-                renderedPageIsNil: false,
-                entryReason: .back
-            )
-            self.startTransition(
-                to: page,
-                direction: .back
-            )
+                self.navigator.navigateBack()
+                self.stepEventCoordinator.trackTransition(
+                    from: fromStep,
+                    to: destination.step,
+                    renderedPageIsNil: false,
+                    entryReason: .back
+                )
+                self.startTransition(to: page, direction: .back)
+            }
         }
     }
 
+    /// `nil` until a step is on screen: while the initial branch resolves, `currentStepId` is only the
+    /// fallback and its exit offer belongs to a screen the user may never reach.
+    private var currentExitOfferContext: WorkflowExitOfferContext? {
+        guard !self.presentationState.hasFailed, self.transitionState.currentPage != nil else {
+            return nil
+        }
+        return Self.exitOfferContext(for: self.context, currentStepId: self.navigator.currentStepId)
+    }
+
+    private func handlePendingBackNavigationRequest() {
+        guard self.presentationBridge.takePendingBackNavigationRequest(
+            isTransitioning: self.transitionState.isTransitioning
+        ) else {
+            return
+        }
+
+        self.presentationState = .active
+        self.handleDismiss(dismissalReason: .navigatedBack)
+    }
+
+    private func handleAppear(pageActions: PageActions) {
+        guard self.presentationLifecycle != .ended, !self.hasCompletedWorkflowInSession else { return }
+        self.presentationLifecycle = .active
+        pageActions.view = self
+        self.presentationBridge.workflowDidAppear(onCompletion: self.completeAndDismiss,
+                                                  onDismissal: self.trackCurrentWorkflowLeft)
+        switch self.presentationState {
+        case .displayingError(_, .endFlow):
+            self.exitOfferOfferingBinding.wrappedValue = nil
+            self.reportPresentationError(for: self.navigator.currentStepId)
+            return
+        case .failureReported:
+            self.exitOfferOfferingBinding.wrappedValue = nil
+            return
+        case .active, .displayingError(_, .keepCurrentScreen):
+            break
+        }
+        let deferredCompletion = self.checkpointGateController?.applyDeferredOperation() ?? .none
+        if deferredCompletion != .none {
+            self.pendingOperationCompletion = deferredCompletion
+        }
+        if self.checkpointGateController?.status == .passed {
+            self.pendingOperationCompletion = .completeGate
+            self.completeOperationAfterCallbacks(.completeGate)
+            return
+        }
+        if self.pendingOperationCompletion != .none {
+            self.completeOperationAfterCallbacks(self.pendingOperationCompletion)
+            return
+        }
+        if self.resolvesInitialStep, self.transitionState.currentPage == nil {
+            self.checkpointGateController?.markInitialBranchPending()
+        }
+        guard self.resolvesEntryGate() else { return }
+        self.syncExitOfferBinding()
+        self.stepEventCoordinator.trackInitialStep(
+            self.navigator.currentStep,
+            hasRenderedPage: self.transitionState.currentPage != nil
+        )
+    }
+
+    private func handlePurchaseActionChange(_ action: PurchaseHandler.ActionType?) {
+        guard action != nil else { return }
+        self.pendingOperationCompletion = .none
+        self.checkpointGateController?.beginOperation(appUserID: self.purchaseHandler.appUserID)
+    }
+
+    private func handleSessionPurchaseResult(_ result: PaywallPurchaseResult?) {
+        guard case let .purchased(_, customerInfo)? = result else { return }
+        self.completeCheckpointOperation(customerInfo: customerInfo, isPurchase: true)
+    }
+
+    private func handleRestoredCustomerInfo(_ restoreResult: PurchaseHandler.RestoreResult?) {
+        guard let restoreResult else { return }
+        self.completeCheckpointOperation(customerInfo: restoreResult.customerInfo, isPurchase: false)
+    }
+
     private func syncExitOfferBinding() {
-        self.exitOfferOfferingBinding.wrappedValue = Self.exitOfferContext(
-            for: self.context, currentStepId: self.navigator.currentStepId
-        )?.exitOfferOffering
+        self.exitOfferOfferingBinding.wrappedValue = self.currentExitOfferContext?.exitOfferOffering
     }
 
     // MARK: - Workflow step event tracking
@@ -562,9 +948,8 @@ struct WorkflowPaywallView: View {
     // Emission state and gating (trace id, fire-once, "only if a page rendered") live in
     // `WorkflowStepEventCoordinator`, unit tested in `WorkflowStepEventCoordinatorTests`. The view only
     // forwards its lifecycle/navigation signals to the coordinator: initial step on `onAppear`, forward/back
-    // in the navigation handlers, and terminal completion on `onDisappear` (the single dismissal signal that
-    // catches close, post-purchase auto-dismiss, swipe-to-dismiss, and programmatic parent dismiss). The
-    // binding of those four hooks to the coordinator is verified manually in PaywallsTester.
+    // in the navigation handlers, and terminal completion on `onDisappear`. UIKit can also signal
+    // dismissal through the presentation bridge before notifying its delegate.
 
     static func exitOfferContext(
         for context: WorkflowContext,
@@ -573,9 +958,36 @@ struct WorkflowPaywallView: View {
         return context.exitOfferContext(forStepId: currentStepId)
     }
 
-    private func markWorkflowCompletedInSession() {
+    private func completeAndDismiss() {
+        guard self.presentationLifecycle == .active,
+              self.checkpointGateController?.hasUnresolvedGate != true else { return }
         self.hasCompletedWorkflowInSession = true
         self.workflowCompletedInSessionBinding.wrappedValue = true
+        // Enqueue terminal analytics before the host observes dismissal.
+        self.trackCurrentWorkflowLeft()
+        self.closeWorkflow()
+    }
+
+    /// Finishes the current step and, unless purchase or restore completed this presentation, records
+    /// workflow abandonment. Called on natural completion, when the paywall goes away, and when a reached
+    /// step is found to be unservable.
+    private func trackCurrentWorkflowLeft() {
+        let hasRenderedPage = self.transitionState.currentPage != nil
+        let completedInSession = Self.hasCompletedInSession(
+            hasPurchasedInSession: self.purchaseHandler.hasPurchasedInSession,
+            hasCompletedWorkflowInSession: self.hasCompletedWorkflowInSession ||
+                self.workflowCompletedInSessionBinding.wrappedValue,
+            hasUnresolvedGate: self.checkpointGateController?.hasUnresolvedGate ?? false
+        )
+        self.stepEventCoordinator.trackTerminalCompletion(
+            currentStep: self.navigator.currentStep,
+            hasRenderedPage: hasRenderedPage
+        )
+        self.stepEventCoordinator.trackAbandonment(
+            currentStep: self.navigator.currentStep,
+            hasRenderedPage: hasRenderedPage,
+            hasCompletedInSession: completedInSession
+        )
     }
 
     /// Whether the workflow reached a natural completion (so dismissing it is not an abandonment).
@@ -583,51 +995,98 @@ struct WorkflowPaywallView: View {
     /// only when restore actually dismisses the workflow.
     static func hasCompletedInSession(
         hasPurchasedInSession: Bool,
-        hasCompletedWorkflowInSession: Bool
+        hasCompletedWorkflowInSession: Bool,
+        hasUnresolvedGate: Bool = false
     ) -> Bool {
-        return hasPurchasedInSession || hasCompletedWorkflowInSession
+        return !hasUnresolvedGate && (hasPurchasedInSession || hasCompletedWorkflowInSession)
+    }
+
+    /// How far a page moves sideways during a transition. Pages kept off-screen never move.
+    static func pageOffset<Page>(
+        isHidden: Bool,
+        role: WorkflowPageTransitionState<Page>.PageRole,
+        transitionState: WorkflowPageTransitionState<Page>,
+        geometry: WorkflowTransitionGeometry
+    ) -> CGFloat {
+        guard !isHidden else {
+            return 0
+        }
+
+        return transitionState.offset(for: role, width: geometry.screenWidth)
     }
 
     static func dismissalAction(
         canNavigateBack: Bool,
-        hasPurchasedInSession: Bool
+        hasPurchasedInSession: Bool,
+        hasUnresolvedGate: Bool = false,
+        dismissalReason: WorkflowDismissalReason = .close
     ) -> DismissalAction {
         // After a purchase, always close the whole workflow regardless of back stack —
         // navigating back to a previous step post-purchase would be confusing and
-        // could allow the user to purchase again.
-        guard canNavigateBack, !hasPurchasedInSession else {
-            return .dismissWorkflow
+        // could allow the user to purchase again. A purchase that left a gate unresolved completed nothing.
+        let hasCompletedPurchase = hasPurchasedInSession && !hasUnresolvedGate
+        guard canNavigateBack, !hasCompletedPurchase else {
+            let reason: WorkflowDismissalReason = hasUnresolvedGate ? .navigatedBack : dismissalReason
+            return .dismissWorkflow(hasCompletedPurchase ? .close : reason)
         }
 
         return .navigateBack
     }
 
-    private func handleTriggeredNavigation(componentId: String) -> Bool {
+    func handleTriggeredNavigation(componentId: String) -> Bool {
         guard !self.transitionState.isTransitioning else {
             return false
         }
 
-        // Capture the step we are leaving before triggerAction mutates the navigator.
+        // Resolve and validate the destination before mutating the navigator. A malformed reached
+        // step is a configuration error, not a transition to an empty workflow page.
         let fromStep = self.navigator.currentStep
-        guard let nextStep = self.navigator.triggerAction(componentId: componentId) else {
+        guard let destination = self.navigator.triggerActionDestination(componentId: componentId) else {
             return false
         }
 
-        let page = self.renderedPageForForwardNavigation(
-            stepId: nextStep.id,
-            canNavigateBack: self.navigator.canNavigateBack,
+        // Consume workflow triggers while a read is pending, leaving ordinary back actions available.
+        guard self.presentationLifecycle == .active,
+              self.checkpointGateController?.entryTask == nil else { return true }
+        if let fromStep, self.checkpointGateController?.blocksForwardNavigation(step: fromStep) == true {
+            return true
+        }
+
+        #if RC_CPU_MEASUREMENT
+        WorkflowNavigationCPU.begin(destination: destination.step.id)
+        #endif
+        self.enterThroughGate(step: destination.step) {
+            self.navigateForward(to: destination, from: fromStep)
+        }
+        return true
+    }
+
+    private func navigateForward(to destination: WorkflowForwardNavigationDestination, from fromStep: WorkflowStep?) {
+        guard Self.presentationError(for: destination.step.id, in: self.context) == nil else {
+            self.failWorkflowPresentation(for: destination.step.id)
+            return
+        }
+
+        guard let page = self.renderedPageForForwardNavigation(
+            stepId: destination.step.id,
+            canNavigateBack: destination.canNavigateBackAfterNavigation,
             carryForwardPackage: self.transitionState.currentPage?.packageContext.package
-        )
+        ) else {
+            self.failWorkflowPresentation(for: destination.step.id)
+            return
+        }
+
+        guard let nextStep = self.navigator.navigateForward(to: destination.step.id) else {
+            return
+        }
 
         self.stepEventCoordinator.trackTransition(
             from: fromStep,
             to: nextStep,
-            renderedPageIsNil: page == nil,
+            renderedPageIsNil: false,
             entryReason: .forward
         )
         self.startTransition(to: page, direction: .forward)
-
-        return true
     }
 
     private func startTransition(
@@ -685,7 +1144,11 @@ struct WorkflowPaywallView: View {
         }
 
         self.transitionState.completeTransition()
+        #if RC_CPU_MEASUREMENT
+        WorkflowNavigationCPU.end(destination: self.transitionState.currentPage?.stepId)
+        #endif
         self.activeTransitionID = nil
+        self.handlePendingBackNavigationRequest()
     }
 
     private static func renderedPage(
@@ -693,24 +1156,40 @@ struct WorkflowPaywallView: View {
         stepId: String,
         showCloseButton: Bool,
         introEligibilityChecker: TrialOrIntroEligibilityChecker,
-        packageInput: RenderedPagePackageInput
+        packageInput: RenderedPagePackageInput,
+        skeleton: Bool = false
     ) -> RenderedPage? {
         guard let step = context.workflow.steps[stepId],
               let screenId = step.screenId,
-              let screen = context.workflow.screens[screenId],
-              let offering = context.offering(for: screen.offeringIdentifier) else {
+              let screen = context.workflow.screens[screenId] else {
             return nil
         }
 
-        let paywallComponents = WorkflowScreenMapper.toPaywallComponents(
+        var paywallComponents = WorkflowScreenMapper.toPaywallComponents(
             screen: screen,
-            uiConfig: context.uiConfig
+            uiConfig: context.uiConfig,
+            paywallId: screenId
         )
-
+        #if !os(tvOS)
+        if skeleton {
+            paywallComponents = .init(
+                uiConfig: paywallComponents.uiConfig,
+                data: WorkflowSkeleton.transform(
+                    paywallComponents.data,
+                    colors: paywallComponents.uiConfig.app.colors
+                )
+            )
+        }
+        #endif
         return .init(
             stepId: stepId,
-            content: .init(paywallComponents: paywallComponents, offering: offering),
+            content: .init(
+                paywallComponents: paywallComponents,
+                baseOffering: context.offering(for: step)
+            ),
+            stepType: step.type,
             screenType: step.stepScreenType,
+            screenName: screen.name,
             isSingleStepFallback: stepId == context.workflow.singleStepFallbackId,
             headerComponent: screen.componentsConfig.base.header,
             showCloseButton: showCloseButton,
@@ -718,6 +1197,42 @@ struct WorkflowPaywallView: View {
             packageContext: packageInput.packageContext,
             effectiveWorkflowPackageContext: packageInput.effectiveWorkflowPackageContext
         )
+    }
+
+    /// A reached step must have a screen, and any offering it declares must be available, before it is made
+    /// current. Steps without an offering are valid content-only pages. This preserves the current page while
+    /// presenting a configuration error instead of replacing it with a blank view.
+    static func presentationError(for stepId: String, in context: WorkflowContext) -> NSError? {
+        guard let step = context.workflow.steps[stepId] else {
+            return WorkflowPresentationError.stepNotFound(
+                stepID: stepId,
+                workflowID: context.workflow.id
+            ) as NSError
+        }
+        guard let screenId = step.screenId else {
+            return WorkflowPresentationError.missingScreenIdentifier(
+                stepID: step.id,
+                workflowID: context.workflow.id
+            ) as NSError
+        }
+        guard context.workflow.screens[screenId] != nil else {
+            return WorkflowPresentationError.screenNotFound(
+                screenID: screenId,
+                workflowID: context.workflow.id
+            ) as NSError
+        }
+        guard let offeringIdentifier = context.workflow.offeringIdentifier(for: step) else {
+            return nil
+        }
+        guard context.offering(for: step) != nil else {
+            return WorkflowPresentationError.offeringNotFound(
+                offeringID: offeringIdentifier,
+                stepID: step.id,
+                workflowID: context.workflow.id
+            ) as NSError
+        }
+
+        return nil
     }
 
     static func buildPackageInput(
@@ -754,12 +1269,6 @@ struct WorkflowPaywallView: View {
         // Back navigation always targets a previously-seen step, so its page is already mounted.
         // Returning that same instance keeps its subtree (and the state it owns) intact.
         guard let seenPage = self.seenPages.first(where: { $0.stepId == stepId }) else {
-            Logger.error(
-                Strings.workflow_paywall_invalid_state(
-                    currentStepId: stepId,
-                    screenId: self.context.workflow.steps[stepId]?.screenId
-                )
-            )
             return nil
         }
 
@@ -791,18 +1300,166 @@ struct WorkflowPaywallView: View {
         )
     }
 
-    private func logInvalidWorkflowStateIfNeeded() {
-        guard !self.hasLoggedInvalidState else {
+    /// Builds the first page from `initialTrigger`, replacing the skeleton. `.task` re-runs when the
+    /// view reappears but the back stack survives, so building twice would leave `seenPages` holding
+    /// only this step and break back navigation.
+    private func startInitialStep() {
+        guard self.presentationLifecycle == .active,
+              !self.hasCompletedWorkflowInSession,
+              self.transitionState.currentPage == nil,
+              !self.presentationState.hasFailed else { return }
+
+        let stepId = self.navigator.currentStepId
+        guard let step = self.navigator.currentStep else { return }
+        self.enterThroughGate(step: step) {
+            self.renderInitialStep(stepId: stepId)
+        }
+    }
+
+    private func renderInitialStep(stepId: String) {
+        self.skeletonPage = nil
+        guard Self.presentationError(for: stepId, in: self.context) == nil,
+              let page = self.renderedPageForForwardNavigation(
+                  stepId: stepId,
+                  canNavigateBack: false,
+                  carryForwardPackage: nil
+              ) else {
+            self.failWorkflowPresentation(for: stepId)
             return
         }
 
-        self.hasLoggedInvalidState = true
-        Logger.error(
-            Strings.workflow_paywall_invalid_state(
-                currentStepId: self.navigator.currentStepId,
-                screenId: self.navigator.currentStep?.screenId
-            )
+        self.seenPages = [page]
+        self.transitionState = .init(currentPage: page)
+        self.syncExitOfferBinding()
+        self.stepEventCoordinator.trackInitialStep(self.navigator.currentStep, hasRenderedPage: true)
+    }
+
+    // MARK: - Checkpoint gate
+
+    /// Keeps the initial page hidden until its gate read finishes.
+    private func resolvesEntryGate() -> Bool {
+        guard self.isAwaitingEntryGate, let step = self.navigator.currentStep else { return true }
+        guard self.checkpointGateController?.entryTask == nil else { return false }
+        self.enterThroughGate(step: step) {
+            self.isAwaitingEntryGate = false
+            self.skeletonPage = nil
+            self.syncExitOfferBinding()
+            self.stepEventCoordinator.trackInitialStep(step, hasRenderedPage: true)
+        }
+        return false
+    }
+
+    /// Marks passage blocked synchronously, then reads entitlements for this visit and this identity.
+    private func enterThroughGate(step: WorkflowStep, enter: @escaping @MainActor () -> Void) {
+        guard let controller = self.checkpointGateController else {
+            enter()
+            return
+        }
+        controller.enter(
+            step: step,
+            customerInfo: { try await self.purchaseHandler.customerInfo() },
+            appUserID: { self.purchaseHandler.appUserID },
+            canApplyResult: { self.presentationLifecycle == .active },
+            completion: { decision in
+                if decision == .passed {
+                    if self.isAwaitingEntryGate {
+                        self.seenPages = []
+                        self.transitionState = .init(currentPage: nil)
+                    }
+                    self.completeCheckpointGate()
+                } else {
+                    enter()
+                }
+            }
         )
+    }
+
+    private func completeOperationAfterCallbacks(_ completion: WorkflowOperationCompletion) {
+        guard completion != .none else { return }
+        // Schedule from the view update, after purchase/restore preferences can reach host callbacks.
+        DispatchQueue.main.async {
+            guard self.presentationLifecycle == .active,
+                  self.pendingOperationCompletion == completion,
+                  self.checkpointGateController?.hasUnresolvedGate != true else { return }
+            self.pendingOperationCompletion = .none
+            switch completion {
+            case .none:
+                break
+            case .dismissWorkflow:
+                self.handleDismiss()
+            case .completeGate:
+                self.completeCheckpointGate()
+            }
+        }
+    }
+
+    private func completeCheckpointGate() {
+        guard self.presentationLifecycle == .active else { return }
+        self.isAwaitingEntryGate = false
+        self.skeletonPage = nil
+        self.completeAndDismiss()
+    }
+
+    private func completeCheckpointOperation(customerInfo: CustomerInfo, isPurchase: Bool) {
+        guard self.presentationLifecycle != .ended else { return }
+        self.pendingOperationCompletion = self.checkpointGateController?.completeOperation(
+            customerInfo: customerInfo,
+            appUserID: self.purchaseHandler.appUserID,
+            isPresentationHidden: self.presentationLifecycle == .hidden,
+            isPurchase: isPurchase
+        ) ?? (isPurchase ? .dismissWorkflow : .none)
+    }
+
+    private func failWorkflowPresentation(for stepId: String) {
+        let error = Self.presentationError(for: stepId, in: self.context) ?? ErrorCode.configurationError as NSError
+        let behavior: WorkflowPresentationErrorBehavior = self.transitionState.currentPage == nil
+            ? .endFlow
+            : .keepCurrentScreen
+        switch behavior {
+        case .endFlow:
+            guard self.presentationState.canReportPresentationError else { return }
+            self.trackCurrentWorkflowLeft()
+            self.exitOfferOfferingBinding.wrappedValue = nil
+        case .keepCurrentScreen:
+            break
+        }
+        self.reportPresentationError(error, for: stepId, behavior: behavior)
+    }
+
+    private var workflowPresentationError: Binding<NSError?> {
+        return .init(
+            get: { self.presentationState.error },
+            set: { error in
+                self.presentationState.updateError(error)
+            }
+        )
+    }
+
+    private func reportPresentationError(for stepId: String) {
+        guard let error = self.presentationState.error,
+              let behavior = self.presentationState.errorBehavior else { return }
+
+        self.reportPresentationError(error, for: stepId, behavior: behavior)
+    }
+
+    private func reportPresentationError(
+        _ error: NSError,
+        for stepId: String,
+        behavior: WorkflowPresentationErrorBehavior
+    ) {
+        let message = Strings.workflow_paywall_invalid_state(
+            currentStepId: stepId,
+            screenId: self.context.workflow.steps[stepId]?.screenId
+        )
+        Logger.error("\(message): \(error.localizedDescription)")
+        if let onPresentationError = self.onPresentationError {
+            if behavior == .endFlow {
+                self.presentationState = .failureReported
+            }
+            onPresentationError(error, behavior)
+        } else {
+            self.presentationState = .displayingError(error: error, behavior: behavior)
+        }
     }
 
 }
@@ -812,9 +1469,11 @@ private struct RenderedPage: Identifiable {
     let id = UUID()
     let stepId: String
     let content: CurrentStepContent
+    let stepType: String
     /// The step's `screen_type` classification (`nil` when the backend did not tag it). Drives whether
     /// this page reports paywall events. See `PaywallsV2View.shouldTrackPaywallEvents`.
     let screenType: [String]?
+    let screenName: String?
     /// Whether this step is the workflow's `singleStepFallbackId`. Only used to gate paywall events on
     /// untagged steps (`nil` `screenType`), restoring the structural fallback-step-only rule.
     let isSingleStepFallback: Bool
@@ -836,8 +1495,61 @@ private struct DisplayedPage: Identifiable {
 
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 private struct CurrentStepContent {
+
     let paywallComponents: Offering.PaywallComponents
-    let offering: Offering
+    let offering: Offering?
+    /// Rendering requires an offering even for content-only screens, which use a package-less placeholder.
+    let renderingOffering: Offering
+
+    init(paywallComponents: Offering.PaywallComponents, baseOffering: Offering?) {
+        let renderingOffering = WorkflowContext.renderingOffering(
+            baseOffering: baseOffering, paywallComponents: paywallComponents
+        )
+        self.paywallComponents = paywallComponents
+        self.offering = baseOffering.map { _ in renderingOffering }
+        self.renderingOffering = renderingOffering
+    }
+
+}
+
+/// A workflow configuration problem presented to the customer. Its code stays compatible with the SDK
+/// configuration error.
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+private enum WorkflowPresentationError: Error {
+
+    case stepNotFound(stepID: String, workflowID: String)
+    case missingScreenIdentifier(stepID: String, workflowID: String)
+    case screenNotFound(screenID: String, workflowID: String)
+    case offeringNotFound(offeringID: String, stepID: String, workflowID: String)
+
+}
+
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+extension WorkflowPresentationError: CustomNSError {
+
+    static let errorDomain = ErrorCode.errorDomain
+    var errorCode: Int { return ErrorCode.configurationError.rawValue }
+
+    var errorUserInfo: [String: Any] {
+        return [NSLocalizedDescriptionKey: self.description]
+    }
+
+    private var description: String {
+        switch self {
+        case let .stepNotFound(stepID, workflowID):
+            return "Step '\(stepID)' not found in workflow '\(workflowID)'."
+        case let .missingScreenIdentifier(stepID, workflowID):
+            return "Step '\(stepID)' has no screen_id in workflow '\(workflowID)'."
+        case let .screenNotFound(screenID, workflowID):
+            return "Screen '\(screenID)' not found in workflow '\(workflowID)'."
+        case let .offeringNotFound(offeringID, stepID, workflowID):
+            return "Offering '\(offeringID)' not found for step '\(stepID)' of workflow '\(workflowID)'. " +
+                "The offering is either missing from the offerings response, or was dropped because none of " +
+                "its packages resolved to a product fetched from the store. Check the logs for a " +
+                "\"No packages could be found for offering\" log message."
+        }
+    }
+
 }
 
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
@@ -857,6 +1569,12 @@ private struct WorkflowHeaderOverlayPageView: View {
 
     @StateObject private var stateManager: WorkflowHeaderOverlayStateManager
 
+    @Environment(\.paywallWindowSize)
+    private var paywallWindowSize
+
+    @Environment(\.customPaywallVariables)
+    private var customVariables
+
     private let page: RenderedPage
     private let purchaseHandler: PurchaseHandler
     private let introOfferEligibilityContext: IntroOfferEligibilityContext
@@ -866,6 +1584,7 @@ private struct WorkflowHeaderOverlayPageView: View {
     private let closeWorkflowAction: () -> Void
     private let horizontalSizeClass: UserInterfaceSizeClass?
     private let headerOpacity: CGFloat
+    private let canNavigateBack: Bool
 
     init(
         page: RenderedPage,
@@ -879,7 +1598,8 @@ private struct WorkflowHeaderOverlayPageView: View {
         failedToLoadFont: @escaping UIConfigProvider.FailedToLoadFont,
         colorScheme: ColorScheme,
         horizontalSizeClass: UserInterfaceSizeClass?,
-        headerOpacity: CGFloat
+        headerOpacity: CGFloat,
+        canNavigateBack: Bool
     ) {
         let paywallComponents = page.content.paywallComponents
         let uiConfigProvider = UIConfigProvider(
@@ -897,15 +1617,19 @@ private struct WorkflowHeaderOverlayPageView: View {
         self.closeWorkflowAction = closeWorkflowAction
         self.horizontalSizeClass = horizontalSizeClass
         self.headerOpacity = headerOpacity
+        self.canNavigateBack = canNavigateBack
         self._stateManager = .init(
             wrappedValue: .init(
                 state: PaywallsV2View.createPaywallState(
                     componentsConfig: paywallComponents.data.componentsConfig.base,
                     componentsLocalizations: paywallComponents.data.componentsLocalizations,
+                    componentsVideoLocalizations: paywallComponents.data.componentsVideoLocalizations,
                     preferredLocales: purchaseHandler.preferredLocales,
                     defaultLocale: paywallComponents.data.defaultLocale,
+                    storefrontCountryCode: purchaseHandler.configuredStoreEnvironment.storeFrontCountryCode,
+                    preferredLocaleOverride: purchaseHandler.preferredLocaleOverrideIdentifier,
                     uiConfigProvider: uiConfigProvider,
-                    offering: page.content.offering,
+                    offering: page.content.renderingOffering,
                     introEligibilityChecker: introEligibilityChecker,
                     showZeroDecimalPlacePrices: showZeroDecimalPlacePrices,
                     colorScheme: colorScheme
@@ -928,7 +1652,19 @@ private struct WorkflowHeaderOverlayPageView: View {
         if let headerViewModel = paywallState.rootViewModel.headerViewModel {
             let contentLocale = paywallState.rootViewModel.localizationProvider.locale
             let defaultPackage = PaywallsV2View.effectiveDefaultPackage(
-                pageDefaultPackage: paywallState.viewModelFactory.packageValidator.defaultSelectedPackage,
+                pageDefaultPackage: paywallState.viewModelFactory.packageValidator.defaultSelectedPackage(
+                    in: PackageSelectionContext(
+                        condition: ScreenCondition.from(self.horizontalSizeClass),
+                        customVariables: self.customVariables,
+                        windowSize: self.paywallWindowSize,
+                        isEligibleForIntroOffer: { [introOfferEligibilityContext] in
+                            introOfferEligibilityContext.isEligible(package: $0)
+                        },
+                        isEligibleForPromoOffer: { [paywallPromoOfferCache] in
+                            paywallPromoOfferCache.isMostLikelyEligible(for: $0)
+                        }
+                    )
+                ),
                 workflowDefaultPackage: self.page.effectiveWorkflowPackageContext?.selectedPackage
             )
 
@@ -940,6 +1676,7 @@ private struct WorkflowHeaderOverlayPageView: View {
             .fixMacButtons()
             .frame(maxWidth: .infinity, alignment: .top)
             .opacity(self.headerOpacity)
+            .environment(\.nativePaywallButtonRegistrationEnabled, false)
             .environment(\.locale, contentLocale)
             .environment(\.layoutDirection, contentLocale.swiftUILayoutDirection)
             .environment(\.screenCondition, ScreenCondition.from(self.horizontalSizeClass))
@@ -950,7 +1687,8 @@ private struct WorkflowHeaderOverlayPageView: View {
             .environment(
                 \.workflowRenderingContext,
                 WorkflowRenderingContext(
-                    pageTransition: .init(pageOffset: 0, headerButtonOpacity: 1, isTransitioning: true)
+                    pageTransition: .init(pageOffset: 0, headerButtonOpacity: 1, isTransitioning: true),
+                    canNavigateBack: self.canNavigateBack
                 )
             )
             .environmentObject(self.purchaseHandler)
@@ -971,17 +1709,12 @@ struct RenderedPagePackageInput {
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 private extension View {
 
-    // Keep workflow transitions clipped horizontally, but let page backgrounds render into safe areas.
-    // Pages already ignore the bottom safe area, but this GeometryReader is laid out inside the
-    // safe-area bounds. A plain `.clipped()` trims that page overflow and exposes the presenting view.
-    func transitionClipMask(proxy: GeometryProxy) -> some View {
-        self.mask(alignment: .top) {
+    // Clips transitions to the screen, but still lets page backgrounds paint into the safe areas. A
+    // plain `.clipped()` would cut those off and show whatever is behind the paywall.
+    func transitionClipMask(geometry: WorkflowTransitionGeometry) -> some View {
+        self.mask {
             Rectangle()
-                .frame(
-                    width: proxy.size.width,
-                    height: proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom
-                )
-                .offset(y: -proxy.safeAreaInsets.top)
+                .padding(geometry.maskPadding)
         }
     }
 

@@ -52,7 +52,7 @@ class WorkflowsConfigProviderTests: TestCase {
     func testResolvesAWorkflowAlreadyCommittedToTheWorkflowsTopic() async throws {
         let workflowJSON = try Self.workflowJSON(id: "wf-1")
         self.commit(
-            workflows: ["wf-1": .init(blobRef: "wf-1-ref", content: ["offeringIdentifier": "premium_annual"])],
+            workflows: ["wf-1": .init(blobRef: "wf-1-ref", content: ["offering_identifier": "premium_annual"])],
             uiConfig: [
                 "app": .init(blobRef: "app-ref", content: [:]),
                 "localizations": .init(blobRef: "loc-ref", content: [:]),
@@ -78,6 +78,37 @@ class WorkflowsConfigProviderTests: TestCase {
         expect(workflowResult.workflow.id) == "wf-1"
         // enrolled_variants is intentionally out of scope for the config-topic path.
         expect(workflowResult.enrolledVariants).to(beNil())
+    }
+
+    func testResolvedWorkflowsCarryTheirWorkflowBlobRef() async throws {
+        self.commit(
+            workflows: [
+                "wf-prefetch": .init(
+                    blobRef: "wf-prefetch-ref",
+                    prefetch: true,
+                    content: ["offering_identifier": "premium"]
+                ),
+                "wf-plain": .init(blobRef: "wf-plain-ref", content: ["offering_identifier": "basic"])
+            ],
+            uiConfig: Self.uiConfigTopic,
+            blobs: Self.uiConfigBlobs.merging([
+                "wf-prefetch-ref": try Self.workflowJSON(id: "wf-prefetch"),
+                "wf-plain-ref": try Self.workflowJSON(id: "wf-plain")
+            ]) { current, _ in current }
+        )
+
+        let plain = await self.provider.getWorkflow(workflowId: "wf-plain")
+        expect(plain.value?.workflowBlobRef) == "wf-plain-ref"
+
+        async let cachedWorkflowIDs = self.provider.cachePrefetchedWorkflowBodyData(includingOfferingId: "basic")
+        async let uiConfigReady = self.uiConfigProvider.getUiConfig()
+        _ = await (cachedWorkflowIDs, uiConfigReady)
+
+        let cachedRead = await self.provider.getWorkflow(workflowId: "wf-prefetch")
+        let prewarm = await self.provider.decodeCachedWorkflowForAssetPrewarming(workflowId: "wf-prefetch")
+        expect(cachedRead.value?.workflowBlobRef) == "wf-prefetch-ref"
+        expect(prewarm.value?.workflowBlobRef) == "wf-prefetch-ref"
+        expect(self.provider.cachedWorkflow(forOfferingId: "premium")?.workflowBlobRef) == "wf-prefetch-ref"
     }
 
     func testFailsWithUiConfigUnavailableWhenTheWorkflowResolvesButUiConfigIsUnavailable() async throws {
@@ -160,6 +191,77 @@ class WorkflowsConfigProviderTests: TestCase {
         expect(result.error) == .notFound
     }
 
+    func testExhaustedStaleReadsDoNotReportAnExistingWorkflowAsNotFound() async throws {
+        let manager = MockRemoteConfigManager()
+        let provider = WorkflowsConfigProvider(
+            manager: manager,
+            uiConfigProvider: UiConfigProvider(manager: manager)
+        )
+        manager.stubbedTopics[.workflows] = [
+            "wf-1": .init(blobRef: "wf-1-ref", content: [:])
+        ]
+        manager.stubbedBlobData[.workflows] = [
+            "wf-1": Data(#"{"not": "a workflow"}"#.utf8)
+        ]
+        var generationReads = 0
+        manager.onConfigGenerationRead = {
+            generationReads += 1
+            manager.configGeneration = generationReads
+        }
+
+        let result = await provider.getWorkflow(workflowId: "wf-1")
+
+        guard result.error == .configurationUnavailable else {
+            XCTFail("Expected stale workflow resolution to report unavailable configuration")
+            return
+        }
+    }
+
+    func testPreservesCancellationWhenWorkflowReadIsCancelled() async throws {
+        let manager = MockRemoteConfigManager()
+        let provider = WorkflowsConfigProvider(
+            manager: manager,
+            uiConfigProvider: UiConfigProvider(manager: manager)
+        )
+
+        let task = Task {
+            await provider.getWorkflow(workflowId: "wf-1")
+        }
+        task.cancel()
+
+        let result = await task.value
+
+        expect(result.error) == .cancelled
+    }
+
+    func testPreservesCancellationWhenWorkflowReadIsCancelledAfterTheBodyRead() async throws {
+        let manager = MockRemoteConfigManager()
+        let provider = WorkflowsConfigProvider(
+            manager: manager,
+            uiConfigProvider: UiConfigProvider(manager: manager)
+        )
+        manager.stubbedTopics[.workflows] = [
+            "wf-1": .init(blobRef: "wf-1-ref", content: [:])
+        ]
+        manager.stubbedBlobData[.workflows] = [
+            "wf-1": try Self.workflowJSON(id: "wf-1")
+        ]
+        manager.shouldStoreBlobDataCompletion = true
+
+        let task = Task {
+            await provider.getWorkflow(workflowId: "wf-1")
+        }
+        while manager.invokedBlobDataParameters.isEmpty {
+            await Task.yield()
+        }
+        task.cancel()
+        manager.completeStoredBlobReads()
+
+        let result = await task.value
+
+        expect(result.error) == .cancelled
+    }
+
     func testFailsWithDecodingFailedForAMalformedWorkflowBody() async {
         self.commit(
             workflows: ["wf-1": .init(blobRef: "wf-1-ref", content: [:])],
@@ -198,7 +300,7 @@ class WorkflowsConfigProviderTests: TestCase {
     }
 
     func testReturnsNilOfferingMappingWhenNoItemMatches() async {
-        self.commit(workflows: ["wf-1": .init(blobRef: "wf-1-ref", content: ["offeringIdentifier": "other"])])
+        self.commit(workflows: ["wf-1": .init(blobRef: "wf-1-ref", content: ["offering_identifier": "other"])])
 
         let workflowId = await self.provider.workflowId(forOfferingId: "premium_annual")
 
@@ -207,8 +309,8 @@ class WorkflowsConfigProviderTests: TestCase {
 
     func testResolvesOfferingIdFromARealWireDecodedTopic() async throws {
         // Decodes literal snake_case JSON through RemoteConfiguration.Topics' real Codable conformance,
-        // proving `offering_identifier` survives into `content["offeringIdentifier"]` end to end,
-        // rather than seeding the mock topic with an already-camelCased key.
+        // proving `offering_identifier` survives into `content["offering_identifier"]` end to end,
+        // rather than seeding the mock topic with a key that has already been transformed.
         let topicsJSON = """
         {
           "workflows": {
@@ -261,16 +363,27 @@ class WorkflowsConfigProviderTests: TestCase {
                                       expectedCount: 1)
     }
 
+    func testWorkflowIdsIncludeWorkflowsThatClaimNoOffering() async {
+        self.commit(workflows: [
+            "wf-claimed": .init(blobRef: "claimed-ref", content: ["offering_identifier": "premium"]),
+            "wf-unclaimed": .init(blobRef: "unclaimed-ref")
+        ])
+
+        let workflowIds = await self.provider.workflowIds()
+
+        expect(workflowIds) == ["wf-claimed", "wf-unclaimed"]
+    }
+
     func testOfferingIdMapReflectsATopicChangeInsteadOfServingAStaleCachedMap() async throws {
         // Regression: workflowId(forOfferingId:) caches its offeringId -> workflowId map keyed by the
         // topic snapshot it was built from, to avoid rescanning content on every call. This proves a
         // changed topic (e.g. a resync remapping an offering to a new workflow) invalidates that cache
         // instead of serving the map built from the previous snapshot.
-        self.commit(workflows: ["wf-1": .init(blobRef: "wf-1-ref", content: ["offeringIdentifier": "premium"])])
+        self.commit(workflows: ["wf-1": .init(blobRef: "wf-1-ref", content: ["offering_identifier": "premium"])])
         let firstWorkflowId = await self.provider.workflowId(forOfferingId: "premium")
         expect(firstWorkflowId) == "wf-1"
 
-        self.commit(workflows: ["wf-2": .init(blobRef: "wf-2-ref", content: ["offeringIdentifier": "premium"])])
+        self.commit(workflows: ["wf-2": .init(blobRef: "wf-2-ref", content: ["offering_identifier": "premium"])])
         let secondWorkflowId = await self.provider.workflowId(forOfferingId: "premium")
         expect(secondWorkflowId) == "wf-2"
     }
@@ -284,17 +397,17 @@ class WorkflowsConfigProviderTests: TestCase {
                 "wf-prefetch": .init(
                     blobRef: "wf-prefetch-ref",
                     prefetch: true,
-                    content: ["offeringIdentifier": "premium"]
+                    content: ["offering_identifier": "premium"]
                 ),
                 "wf-current": .init(
                     blobRef: "wf-current-ref",
                     prefetch: false,
-                    content: ["offeringIdentifier": "basic"]
+                    content: ["offering_identifier": "basic"]
                 ),
                 "wf-other": .init(
                     blobRef: "wf-other-ref",
                     prefetch: false,
-                    content: ["offeringIdentifier": "other"]
+                    content: ["offering_identifier": "other"]
                 )
             ],
             uiConfig: Self.uiConfigTopic,
@@ -332,7 +445,7 @@ class WorkflowsConfigProviderTests: TestCase {
                 "wf-prefetch": .init(
                     blobRef: "wf-prefetch-ref",
                     prefetch: true,
-                    content: ["offeringIdentifier": "premium"]
+                    content: ["offering_identifier": "premium"]
                 )
             ],
             uiConfig: Self.uiConfigTopic,
@@ -360,7 +473,7 @@ class WorkflowsConfigProviderTests: TestCase {
                 "wf-prefetch": .init(
                     blobRef: "wf-prefetch-ref",
                     prefetch: true,
-                    content: ["offeringIdentifier": "premium"]
+                    content: ["offering_identifier": "premium"]
                 )
             ],
             uiConfig: Self.uiConfigTopic,
@@ -391,7 +504,7 @@ class WorkflowsConfigProviderTests: TestCase {
                 "wf-prefetch": .init(
                     blobRef: "wf-prefetch-ref",
                     prefetch: true,
-                    content: ["offeringIdentifier": "premium"]
+                    content: ["offering_identifier": "premium"]
                 )
             ],
             uiConfig: Self.uiConfigTopic,
@@ -422,7 +535,7 @@ class WorkflowsConfigProviderTests: TestCase {
                 "wf-prefetch": .init(
                     blobRef: "wf-prefetch-ref",
                     prefetch: true,
-                    content: ["offeringIdentifier": "premium"]
+                    content: ["offering_identifier": "premium"]
                 )
             ],
             uiConfig: Self.uiConfigTopic,
@@ -450,12 +563,12 @@ class WorkflowsConfigProviderTests: TestCase {
                 "wf-first": .init(
                     blobRef: "wf-first-ref",
                     prefetch: false,
-                    content: ["offeringIdentifier": "first"]
+                    content: ["offering_identifier": "first"]
                 ),
                 "wf-second": .init(
                     blobRef: "wf-second-ref",
                     prefetch: false,
-                    content: ["offeringIdentifier": "second"]
+                    content: ["offering_identifier": "second"]
                 )
             ],
             uiConfig: Self.uiConfigTopic,
@@ -484,7 +597,7 @@ class WorkflowsConfigProviderTests: TestCase {
                 "wf-current": .init(
                     blobRef: "wf-current-ref",
                     prefetch: false,
-                    content: ["offeringIdentifier": "current"]
+                    content: ["offering_identifier": "current"]
                 )
             ],
             uiConfig: Self.uiConfigTopic,
@@ -512,7 +625,7 @@ class WorkflowsConfigProviderTests: TestCase {
                 "wf-prefetch": .init(
                     blobRef: "wf-prefetch-ref",
                     prefetch: true,
-                    content: ["offeringIdentifier": "premium"]
+                    content: ["offering_identifier": "premium"]
                 )
             ],
             uiConfig: Self.uiConfigTopic,
@@ -538,7 +651,7 @@ class WorkflowsConfigProviderTests: TestCase {
             "wf-prefetch": .init(
                 blobRef: "wf-prefetch-ref",
                 prefetch: true,
-                content: ["offeringIdentifier": "premium"]
+                content: ["offering_identifier": "premium"]
             )
         ]
         mockManager.stubbedTopics[.workflows] = workflowsTopic

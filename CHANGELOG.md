@@ -1,3 +1,1143 @@
+## 5.106.0
+## RevenueCat SDK
+### 🐞 Bugfixes
+* Read diagnostics as an EventBatch and warn when discarding malformed rows via Antonio Pallares (@ajpallares)
+* Fix malformed rows trigger duplicate deliveries and stalls in the feature-event queue via Pol Miro (@polmiro)
+* Count event file lines the same way when reading and acknowledging via Pol Miro (@polmiro)
+* Fix event queue truncation at UTF-8 read boundaries via Pol Miro (@polmiro)
+* Fix acknowledge only fetched ad-event rows via Pol Miro (@polmiro)
+### 📦 Dependency Updates
+* [RENOVATE] Update dependency revenuecat to v4.17.0 via RevenueCat Git Bot (@RCGitBot)
+* [RENOVATE] Update dependency revenuecat to v4.16.0 via RevenueCat Git Bot (@RCGitBot)
+### Storekit 2
+#### ✨ New Features
+* feat(storekit): support purchasing multiseat subscriptions via Will Taylor (@fire-at-will)
+
+## RevenueCatUI SDK
+### Paywallsv2
+#### 🐞 Bugfixes
+* fix(paywalls): deliver close events before UIKit dismissal via Takeichi Kanzaki Cabrera (@tkanzakic)
+* fix(paywalls): use the price locale for countdown digits via Cesar de la Vega (@vegaro)
+
+### 🔄 Other Changes
+* DPoP request signing via Dave DeLong (@davedelong)
+* feat(purchase tester): purchase seats in the purchase tester app via Will Taylor (@fire-at-will)
+* Preserve user id for token refreshes via Dave DeLong (@davedelong)
+* ci: bump timeout to 30min when generating swiftinterface files via Will Taylor (@fire-at-will)
+* docs: apply README review follow-ups from #87 via Aloysius Paredes (@aloysius-rc)
+* Update fallback URL product entitlement mapping snapshot via Antonio Pallares (@ajpallares)
+* fix(tests): use dedicated product for virtual currency test via Rick (@rickvdl)
+* [EXTERNAL] test: fix races in MockRemoteConfigManager's held reads (#8146) via @OlafAndreas via Álvaro Brey (@AlvaroBrey)
+* feat(rules): evaluate rc.eventCount predicates via Cesar de la Vega (@vegaro)
+* feat(checkpoints): store rule deliveries in SQLite via Cesar de la Vega (@vegaro)
+* test: update product entitlement mapping snapshot via Rick (@rickvdl)
+* [AUTOMATIC] test: sync audience fixtures from Khepri main via revenuecat-ci-cd-bot-pr-writer[bot] (@revenuecat-ci-cd-bot-pr-writer[bot])
+* fix(tests): avoid duplicate events manager integration tests via Rick (@rickvdl)
+* [AUTOMATIC] test: sync audience fixtures from Khepri main via revenuecat-ci-cd-bot-pr-writer[bot] (@revenuecat-ci-cd-bot-pr-writer[bot])
+* fix(tests): prevent duplicate backend integration test runs via Rick (@rickvdl)
+* chore: support audience test profiles without customer info via Facundo Menzella (@facumenzella)
+* test: prevent offline customer info race in StoreKit 1 test via Rick (@rickvdl)
+* fix(tests): run virtual currency integration tests with StoreKit 2 in addition to StoreKit 1 via Rick (@rickvdl)
+* ci: align the all-tasks-succeeded setup with the other SDKs via Antonio Pallares (@ajpallares)
+* ci: approve the full suite in the newest run-all-tests workflow via Antonio Pallares (@ajpallares)
+* ci: rename the paywall fixture UI test job via Cesar de la Vega (@vegaro)
+* test(storekit): stabilize purchase queue ordering tests via Rick (@rickvdl)
+* test: synchronize backend integration test settings via Rick (@rickvdl)
+* test: wait for pending renewal receipt posts via Rick (@rickvdl)
+* Add all-tasks-succeeded job to CircleCI via Antonio Pallares (@ajpallares)
+* ci: mirror main and release tags with the mirror-to-folder job via Álvaro Brey (@AlvaroBrey)
+
+## 5.105.0
+## RevenueCat SDK
+### 🐞 Bugfixes
+* fix(paywalls): explicitly omit absent Flow event fields via Takeichi Kanzaki Cabrera (@tkanzakic)
+### 📦 Dependency Updates
+* [RENOVATE] Update dependency revenuecat to v4.15.0 via RevenueCat Git Bot (@RCGitBot)
+
+## RevenueCatUI SDK
+### ✨ New Features
+* feat(paywalls): include Flow names in paywall callbacks via Takeichi Kanzaki Cabrera (@tkanzakic)
+* feat(paywalls): add internal Flow event delivery via Álvaro Brey (@AlvaroBrey)
+### Paywallsv2
+#### 🐞 Bugfixes
+* fix(paywalls): respect the available height for fill carousels via Cesar de la Vega (@vegaro)
+
+### 🔄 Other Changes
+* test(paywalls): stabilize video background render assertion via Rick (@rickvdl)
+* chore: document iOS paywall and workflow checks via Facundo Menzella (@facumenzella)
+* test(paywalls): verify Flow paywall callbacks end to end via Takeichi Kanzaki Cabrera (@tkanzakic)
+* feat(paywalls): expose Flow event callbacks via Takeichi Kanzaki Cabrera (@tkanzakic)
+* docs: rewrite the README via Aloysius Paredes (@aloysius-rc)
+* other: add workflow navigation trace runner via Facundo Menzella (@facumenzella)
+
+## 5.104.0
+## RevenueCat SDK
+### ✨ New Features
+* feat: Add Roku and PayPal store via Facundo Menzella (@facumenzella)
+* feat: add device identifier collection mode option via Álvaro Brey (@AlvaroBrey)
+* feat(entitlements): notify users about expired promotional entitlements through existing PurchasesDelegate via Peter Porfy (@peterporfy)
+* feat: include app session ID in paywall and workflow events via Takeichi Kanzaki Cabrera (@tkanzakic)
+### 📦 Dependency Updates
+* [RENOVATE] Update dependency revenuecat to v4.14.0 via RevenueCat Git Bot (@RCGitBot)
+* [RENOVATE] Update dependency revenuecat to v4.13.1 via RevenueCat Git Bot (@RCGitBot)
+* [RENOVATE] Update ruby-dependencies via RevenueCat Git Bot (@RCGitBot)
+* [RENOVATE] Update dependency revenuecat to v4.12.2 via RevenueCat Git Bot (@RCGitBot)
+* [RENOVATE] Update dependency revenuecat to v4.10.0 via RevenueCat Git Bot (@RCGitBot)
+
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* fix: keep paywall purchase confirmation in the originating window via Rick (@rickvdl)
+* fix(checkpoints): Treat checkpoint identifiers as case-insensitive via Toni Rico (@tonidero)
+### Paywallsv2
+#### 🐞 Bugfixes
+* fix(paywalls): keep the sheet selection when switching to a tab without packages via Cesar de la Vega (@vegaro)
+* fix(paywalls): use the selected tab’s sheet price via Cesar de la Vega (@vegaro)
+* fix(paywalls): format Paywalls V2 prices with the paywall locale via Cesar de la Vega (@vegaro)
+* fix(paywalls): honor numbering system from preferredUILocaleOverride via Cesar de la Vega (@vegaro)
+* fix(paywalls): format percent variables with the price locale via Cesar de la Vega (@vegaro)
+* fix(paywalls): preserve visibility for text-only overrides via Cesar de la Vega (@vegaro)
+* fix(paywalls): prefer WebP for iOS image placeholders via Cesar de la Vega (@vegaro)
+* Fix paywall body overlap below a header image via Facundo Menzella (@facumenzella)
+* fix(paywalls): pause video when a retained paywall leaves the window via Facundo Menzella (@facumenzella)
+### Customer Center
+#### 🐞 Bugfixes
+* fix(customer-center): preserve purchase presentation context via Rick (@rickvdl)
+
+### 🔄 Other Changes
+* fix: stabilize native navigation inline sheet UI test via Rick (@rickvdl)
+* [AUTOMATIC] test: sync audience fixtures from Khepri main via revenuecat-ci-cd-bot-pr-writer[bot] (@revenuecat-ci-cd-bot-pr-writer[bot])
+* Allow passing a version to the CircleCI bump action via Toni Rico (@tonidero)
+* feat(checkpoints): Add scene-aware presentation API via Rick (@rickvdl)
+* fix(tests): separate StoreKit tests by test plan via Rick (@rickvdl)
+* fix(tests): configure device identifier collection in backend tests via Rick (@rickvdl)
+* refactor: pass the device identifier collection mode down instead of two Bools via Álvaro Brey (@AlvaroBrey)
+* test(checkpoints): Skip workflow reappearance tests before iOS 26 via Antonio Pallares (@ajpallares)
+* Chore(deps): Bump addressable from 2.9.0 to 2.9.1 in /Tests/InstallationTests/CocoapodsInstallation via dependabot[bot] (@dependabot[bot])
+* ci: move Ruby gem updates to Renovate via Álvaro Brey (@AlvaroBrey)
+* chore(deps): bump fastlane-plugin-revenuecat_internal to v0.3.1 via Antonio Pallares (@ajpallares)
+* chore: bump Ruby to 3.3.14 for the Regexp/String security advisory via Tony Cosentini (@tonycosentini)
+* feat(checkpoints): enforce hard paywalls in checkpoint workflows via Cesar de la Vega (@vegaro)
+* test: use the audience fixture clock for subscription expiry via Facundo Menzella (@facumenzella)
+* [AUTOMATIC] test: sync audience fixtures from Khepri main via revenuecat-ci-cd-bot-pr-writer[bot] (@revenuecat-ci-cd-bot-pr-writer[bot])
+* ci: add the hotfix PR comment command via Álvaro Brey (@AlvaroBrey)
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal from `a862068` to `3776846` via dependabot[bot] (@dependabot[bot])
+* ci: export main and release tags to the public repo with the orb's Copybara job via Antonio Pallares (@ajpallares)
+* [AUTOMATIC] test: sync audience fixtures from Khepri main via revenuecat-ci-cd-bot-pr-writer[bot] (@revenuecat-ci-cd-bot-pr-writer[bot])
+* refactor(paywalls): isolate image loader state on the main actor via Cesar de la Vega (@vegaro)
+* Add Tuist projects for RevenueCatAds and its tests via Antonio Pallares (@ajpallares)
+* test: verify audiences from Khepri #27578 via revenuecat-ci-cd-bot-pr-writer[bot] (@revenuecat-ci-cd-bot-pr-writer[bot])
+* other: add an ad checkpoint sample to SampleCat via Peter Porfy (@peterporfy)
+* feat(ads): add RevenueCatAds interstitial via Peter Porfy (@peterporfy)
+
+## 5.103.2
+## RevenueCat SDK
+### 🐞 Bugfixes
+* fix: avoid decoding cached customer info on the main thread via Rick (@rickvdl)
+
+### 🔄 Other Changes
+* ci: give the scheduled backend tests a CircleCI read token via Álvaro Brey (@AlvaroBrey)
+* Verify audience conditions against Khepri test cases via Facundo Menzella (@facumenzella)
+* ci: keep the swiftinterface package name independent of the checkout folder via Álvaro Brey (@AlvaroBrey)
+
+## 5.103.1
+## RevenueCat SDK
+### 🐞 Bugfixes
+* fix: prevent paywall hangs from repeated placeholder rendering (#8302) via Rick (@rickvdl)
+
+## RevenueCatUI SDK
+### Paywallsv2
+#### 🐞 Bugfixes
+* fix(Paywalls): Ensure paywall resolves sheet only packages (#8247) via Jacob Rakidzich (@JZDesign)
+
+### 🔄 Other Changes
+* chore(storekit): remove ENABLE_MULTISEAT_PURCHASES (#8306) via Will Taylor (@fire-at-will)
+* other(ci): introduce run-test-ios-latest-beta CI job + run with multiseat flag (#8259) via Will Taylor (@fire-at-will)
+* other(storekit): handle new multiseat StoreKit errors (#8211) via Will Taylor (@fire-at-will)
+* [AUTOMATIC] predicate_conformance_v1.json update (#8274) via revenuecat-ci-cd-bot-pr-writer[bot] (@revenuecat-ci-cd-bot-pr-writer[bot])
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal (#8303) via dependabot[bot] (@dependabot[bot])
+* refactor(paywalls): add checkpoint gate plumbing and logic (#8123) via Cesar de la Vega (@vegaro)
+* ci: stop storing test build artifacts and unused logs (#8295) via Rick (@rickvdl)
+* Route direct GitHub API calls through the plugin's retry helper (#8290) via Antonio Pallares (@ajpallares)
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal (#8292) via dependabot[bot] (@dependabot[bot])
+* chore(paywalls): Expose overload for hybrids (#8284) via Jacob Rakidzich (@JZDesign)
+* fix: prevent flaky StoreKit 1 transaction finish assertion (#8270) via Rick (@rickvdl)
+* test: stabilize offerings request deduplication (#8262) via Rick (@rickvdl)
+
+## 5.103.0
+## RevenueCat SDK
+### 🐞 Bugfixes
+* Revert CocoaPods migration warning (#8203) (#8239) via Antonio Pallares (@ajpallares)
+* feat(checkpoints): gate rewarded ad steps on an earned reward (#8232) via Peter Porfy (@peterporfy)
+### 📦 Dependency Updates
+* [RENOVATE] Update dependency revenuecat to v4.8.0 (#8240) via RevenueCat Git Bot (@RCGitBot)
+### Paywallsv2
+#### 🐞 Bugfixes
+* fix: reduce peak memory during workflow web component prewarming (#8192) via Rick (@rickvdl)
+
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* Clear custom paywall purchase loading state after completion (#8277) via Antonio Pallares (@ajpallares)
+* fix(workflows): Prevent redraws due to injected closures (#8265) via Jacob Rakidzich (@JZDesign)
+### Paywallsv2
+#### ✨ New Features
+* Add API to forward promotional offers to paywall purchase handlers (#8275) via Antonio Pallares (@ajpallares)
+#### 🐞 Bugfixes
+* fix(Paywalls): Conditionally observe text override triggers when applicable (#8266) via Jacob Rakidzich (@JZDesign)
+* fix(Paywalls): Preserve identity of the package context across redraws (#8267) via Jacob Rakidzich (@JZDesign)
+* fix(paywalls): clip the background media without re-rendering the content (#8264) via Jacob Rakidzich (@JZDesign)
+* ONC-50 | Use paywall text color for markdown links (#8243) via Rosie Watson (@RosieWatson)
+* ONC-34: Fix tab-button discount package context (#8187) via Facundo Menzella (@facumenzella)
+### Checkpoints
+#### ✨ New Features
+* feat(checkpoints): client-reported rewards for ad steps (#8225) via Drago Crnjac (@popcorn)
+
+### 🔄 Other Changes
+* chore(paywalls): skip disk check for images already in memory (#8253) via Jacob Rakidzich (@JZDesign)
+* chore(paywalls): cache rendered markdown (#8252) via Jacob Rakidzich (@JZDesign)
+* chore(paywalls): Memoize getLocalization (#8251) via Jacob Rakidzich (@JZDesign)
+* refactor(checkpoints): rename client_reported reward verification to none (#8269) via Drago Crnjac (@popcorn)
+* Lint AutomatedSDKTestsApp and fix 2 repo config paths (#8194) via Facundo Menzella (@facumenzella)
+* Chore(deps): Bump nokogiri from 1.19.4 to 1.19.5 in /Tests/InstallationTests/CocoapodsInstallation (#8268) via dependabot[bot] (@dependabot[bot])
+* Add missing RevenueCatUI snapshots (#8261) via Rick (@rickvdl)
+* fix(checkpoints): close workflow after restore grants an entitlement (#7952) via Rick (@rickvdl)
+* [EXTERNAL] docs: clarify isAnonymous documentation (#8241) via @tkanzakic (#8249) via Antonio Pallares (@ajpallares)
+* Revert "build: don't block releases on CocoaPods publishing" (#8236) via Antonio Pallares (@ajpallares)
+* Reduce fixture UI test time in CI (#8244) via Facundo Menzella (@facumenzella)
+* feat(ads): cache customer info from verified reward polls instead of refetching (#8166) via Peter Porfy (@peterporfy)
+* Stabilize pending purchase and renewal integration test (#8224) via Rick (@rickvdl)
+* Restrict GitHub tokens to the jobs that need them (#8242) via Antonio Pallares (@ajpallares)
+* ci: merge gate that tightens once the full suite is approved (#8235) via Álvaro Brey (@AlvaroBrey)
+
+## 5.102.3
+## RevenueCat SDK
+### 📦 Dependency Updates
+* Chore(deps): Bump nokogiri from 1.19.4 to 1.19.6 (#8216) via dependabot[bot] (@dependabot[bot])
+
+## RevenueCatUI SDK
+### Paywallsv2
+#### 🐞 Bugfixes
+* fix(paywalls): stop nested Fill stacks from hanging on iOS 17  (#8230) via Jacob Rakidzich (@JZDesign)
+* ONC-46 | Close open paywall sheet after in-app purchase (#8220) via Rosie Watson (@RosieWatson)
+
+## 5.102.2
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* Fix(Paywalls) Package Selection/Resolution (#8145) via Jacob Rakidzich (@JZDesign)
+### Paywallsv2
+#### 🐞 Bugfixes
+* fix(Paywalls) Package selection resolution on older OSes (#8226) via Jacob Rakidzich (@JZDesign)
+* Fix video controls intercepting taps outside the video (#8182) via Facundo Menzella (@facumenzella)
+
+### 🔄 Other Changes
+* Add workflow prewarming performance benchmark (#8206) via Facundo Menzella (@facumenzella)
+* test(events): fix flaky feature event integration test (#8219) via Rick (@rickvdl)
+* refactor(paywalls): remove internal paywall components prewarming (#8207) via Rick (@rickvdl)
+* fix: present Test Store UI in the passed presentationContext (#7978) via Rick (@rickvdl)
+* fix: centralize presentation context resolution (#7977) via Rick (@rickvdl)
+* test(storekit): work around iOS 27 active repurchase hang (#8214) via Rick (@rickvdl)
+* test: fix flaky StoreKit 1 receipt retry test (#8213) via Rick (@rickvdl)
+* WFL-822 | Add Maestro tests for workflow branch routing (#8210) via Rosie Watson (@RosieWatson)
+* Warn CocoaPods users to migrate to Swift Package Manager (#8203) via Antonio Pallares (@ajpallares)
+
+## 5.102.1
+## RevenueCat SDK
+### 🐞 Bugfixes
+* fix: prevent race in sandbox environment detection (#8202) via Rick (@rickvdl)
+
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* Fix(Paywalls) correctly identify tab content (#8198) via Jacob Rakidzich (@JZDesign)
+### Paywallsv2
+#### 🐞 Bugfixes
+* Prefetch paywall images only for the displayed localization (#8188) via Josh Holtz (@joshdholtz)
+
+### 🔄 Other Changes
+* Let testing apps simulate API source outages (#8196) via Antonio Pallares (@ajpallares)
+* Remove the usesRemoteConfigAPISources dangerous setting and enable API sources for everyone (#8195) via Antonio Pallares (@ajpallares)
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal from `996879c` to `1e7875c` (#8201) via dependabot[bot] (@dependabot[bot])
+* Move rc-maestro to Projects and rename it AutomatedSDKTestsApp (#8190) via Facundo Menzella (@facumenzella)
+
+## 5.102.0
+## RevenueCat SDK
+### ✨ New Features
+* feat(ads): dispatch checkpoint ad presentation by format (#7786) via Peter Porfy (@peterporfy)
+* feat(ads): extend admob presenter with rewarded support (#7785) via Peter Porfy (@peterporfy)
+### 🐞 Bugfixes
+* fix: preserve workflow attribution in custom paywall impressions (#8183) via Álvaro Marco (@amarco90)
+### Paywallsv2
+#### 🐞 Bugfixes
+* fix: Reduce CPU usage when downloading large assets (#8177) via Rick (@rickvdl)
+
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* Fix(Paywalls) Prioritize app locale (#8165) via Jacob Rakidzich (@JZDesign)
+
+### 🔄 Other Changes
+* feat(checkpoints): Add internal error dialog factory for checkpoints (#8134) via Cesar de la Vega (@vegaro)
+* Move PurchaseTester to Projects (#8189) via Facundo Menzella (@facumenzella)
+* other: move the checkpoint samples to SampleCat and delete CheckpointTester (#8162) via Facundo Menzella (@facumenzella)
+* lint: add SwiftLint rule against Int for epoch milliseconds (#8181) via Will Taylor (@fire-at-will)
+* ci: limit the Lock Threads token to `issues: write` (#8178) via Álvaro Brey (@AlvaroBrey)
+* ci: run actionlint from the shared workflow (#8159) via Álvaro Brey (@AlvaroBrey)
+* WFL-800 send step analytics for all step types in a flow (#8160) via Rosie Watson (@RosieWatson)
+
+## 5.101.0
+## RevenueCat SDK
+### ✨ New Features
+* feat(ads): AdMob interstitial checkpoint presenter (#7784) via Peter Porfy (@peterporfy)
+### 🐞 Bugfixes
+* Fix diagnostics timestamp overflow on 32-bit watchOS (#8170) via Josh Holtz (@joshdholtz)
+### 📦 Dependency Updates
+* [RENOVATE] Update dependency revenuecat to v4.7.1 (#8168) via RevenueCat Git Bot (@RCGitBot)
+
+## RevenueCatUI SDK
+### Paywallsv2
+#### ✨ New Features
+* feat(paywalls): Resume each carousel on its last page when returning to its tab (#8077) via Vinh P. Dinh (@vpdn)
+#### 🐞 Bugfixes
+* Fix video playback on inactive workflow pages (#8131) via Facundo Menzella (@facumenzella)
+
+### 🔄 Other Changes
+* Support Google IAM identities (#8136) via Dave DeLong (@davedelong)
+
+## 5.100.0
+## RevenueCat SDK
+### ✨ New Features
+* feat(checkpoints): ad checkpoint presenter (#7783) via Peter Porfy (@peterporfy)
+### 🐞 Bugfixes
+* Avoid repeated rejected SK2 observer-mode history submissions (#8142) via Josh Holtz (@joshdholtz)
+
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* fix: Explain why a workflow step's offering is not found (#8141) via Cesar de la Vega (@vegaro)
+
+### 🔄 Other Changes
+* Chore(deps): Bump fastlane from 2.241.1 to 2.241.2 (#8158) via dependabot[bot] (@dependabot[bot])
+* Don't block releases on CocoaPods publishing (#8125) via Álvaro Brey (@AlvaroBrey)
+* Detect Carthage source installations (#8144) via Antonio Pallares (@ajpallares)
+* Fix flaky StoreKit transaction fetcher test on iOS 17 (#8139) via Rick (@rickvdl)
+* docs: add behavior testing guide (#8106) via Facundo Menzella (@facumenzella)
+* other(maestro): add checkpoint purchase flows with the SDK presenter (#8132) via Facundo Menzella (@facumenzella)
+
+## 5.99.2
+## RevenueCat SDK
+### 🐞 Bugfixes
+* fix(flows) share in-flight flow prewarming decodes (#8130) via Rick (@rickvdl)
+
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* fix(paywalls): items above hero not being pushed below safe area (#8124) via Sufi Gaffar (@sufigaffar)
+
+## 5.99.1
+## RevenueCat SDK
+### 🐞 Bugfixes
+* Coordinate overlapping intro eligibility cache warm-ups (#8108) via Antonio Pallares (@ajpallares)
+
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* Fix(Paywalls) Correct Hero Safe Area detection (#8126) via Jacob Rakidzich (@JZDesign)
+
+### 🔄 Other Changes
+* other(maestro): add checkpoint resolution screen (#8088) via Facundo Menzella (@facumenzella)
+* [SDK-4552] Add no_new_public_inits SwiftLint rule (#8076) via Toni Rico (@tonidero)
+* feat(ads): add RevenueCatAds package skeleton (#8009) via Peter Porfy (@peterporfy)
+* Add Maestro SDK update tests verifying persisted state (#7900) via Antonio Pallares (@ajpallares)
+* Fix API sources integration tests build after HTTP path types refactor (#8122) via Antonio Pallares (@ajpallares)
+* Parse paywall gating in checkpoint workflows (#8121) via Cesar de la Vega (@vegaro)
+* test(remote-config): add backend integration tests for API sources (#8061) via Antonio Pallares (@ajpallares)
+* Let ForceServerErrorStrategy fake API source health checks (#8110) via Antonio Pallares (@ajpallares)
+
+## 5.99.0
+## RevenueCat SDK
+### ✨ New Features
+* (Experimental) Allow configuring intro eligibility warm-up task priority (#8117) via Antonio Pallares (@ajpallares)
+### 🐞 Bugfixes
+* Share StoreKit 2 intro eligibility checks by subscription group (#8109) via Antonio Pallares (@ajpallares)
+
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* Fix(paywalls) Native delayed back button (#8114) via Jacob Rakidzich (@JZDesign)
+
+### 🔄 Other Changes
+* Simplify HTTP path types (#7987) via Dave DeLong (@davedelong)
+
+## 5.98.0
+## RevenueCat SDK
+### 🐞 Bugfixes
+* Share one product cache between offerings and intro eligibility (#8085) via Antonio Pallares (@ajpallares)
+* Fix product cache invalidation and shared request results (#8084) via Antonio Pallares (@ajpallares)
+* Handle re-login as the same user (#8100) via Dave DeLong (@davedelong)
+
+## RevenueCatUI SDK
+### Paywallsv2
+#### ✨ New Features
+* 6 of 6: Support native Back and Close in paywall workflows (#8025) via Josh Holtz (@joshdholtz)
+* 5 of 6: Show native paywall buttons in UIKit (#8024) via Josh Holtz (@joshdholtz)
+* 4 of 6: Show native paywall buttons in SwiftUI (#8023) via Josh Holtz (@joshdholtz)
+* 3 of 6: Connect native paywall buttons to existing actions (#8022) via Josh Holtz (@joshdholtz)
+* 2 of 6: Register native paywall button actions (#8027) via Josh Holtz (@joshdholtz)
+* 1 of 6: Add native paywall button preferences (#8021) via Josh Holtz (@joshdholtz)
+#### 🐞 Bugfixes
+* 8 of 8: Replace nested paywall navigation buttons (#8075) via Josh Holtz (@joshdholtz)
+* 7 of 7: Hide caller Back when native paywall controls are shown (#8071) via Josh Holtz (@joshdholtz)
+* fix: avoid redacting packages without applicable offers (#8074) via Antonio Pallares (@ajpallares)
+
+### 🔄 Other Changes
+* Improve intro eligibility debug logging (#8104) via Antonio Pallares (@ajpallares)
+* 10 of 10: Verify native and embedded navigation analytics (#8082) via Josh Holtz (@joshdholtz)
+* 9 of 9: Share paywall component traversal (#8080) via Josh Holtz (@joshdholtz)
+* Remove snapshots for iOS versions no longer tested on CI (#8092) via Antonio Pallares (@ajpallares)
+* Run iOS 26 tests on Xcode 26.6 with the iOS 26.2 simulator (#8090) via Antonio Pallares (@ajpallares)
+* Update fallback offerings snapshot for Filipino locale (#8102) via Josh Holtz (@joshdholtz)
+* Revert "Migrate existing anonymous user IDs when logging in" (#8101) via Dave DeLong (@davedelong)
+
+## 5.97.0
+## RevenueCat SDK
+### ✨ New Features
+* Load configured ad rewards from remote config (#7912) via Pol Miro (@polmiro)
+* Add configured ad rewards API (#7911) via Pol Miro (@polmiro)
+### Storekit 2
+#### ✨ New Features
+* feat: parse OwnershipType.assigned (#8064) via Will Taylor (@fire-at-will)
+
+## RevenueCatUI SDK
+### Paywallsv2
+#### ✨ New Features
+* feat(paywalls): add discount variables (#8038) via andsolleiro (@andsolleiro)
+#### 🐞 Bugfixes
+* Fix relative discounts calculated from rounded monthly prices (#8062) via Josh Holtz (@joshdholtz)
+
+### 🔄 Other Changes
+* Clarify StoreProduct identifier choices for billing plans (#8096) via Antonio Pallares (@ajpallares)
+* other: handle assigned ownership type in Customer Center and winback offers (#8072) via Will Taylor (@fire-at-will)
+* Run iOS 15 tests on Xcode 15.4 and drop the Xcode 14.3.1 test jobs (#8091) via Antonio Pallares (@ajpallares)
+* other(paywalls-tester): show checkpoint results the same way as Android (#8093) via Facundo Menzella (@facumenzella)
+* other(paywalls-tester): pick a presentation mode and run a simulated error (#8087) via Facundo Menzella (@facumenzella)
+* Build docs on Xcode 26.6 instead of the deprecated Xcode 14.3.1 image (#7942) via Antonio Pallares (@ajpallares)
+* other(paywalls-tester): list the project's checkpoints in the Checkpoints tab (#8070) via Facundo Menzella (@facumenzella)
+* feat(checkpoints): always deliver the customer's information in `CheckpointResult` (#8060) via Toni Rico (@tonidero)
+* feat(checkpoints): expand `CheckpointResult` with customer and purchase details (#8002) via Rick (@rickvdl)
+
+## 5.96.1
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* Fix(Paywalls) Adjust loading state during eligibility check (#8055) via Jacob Rakidzich (@JZDesign)
+* Fix(Paywalls) Intro Offer Eligibility checks were not resumable and sometimes slow (#8054) via Jacob Rakidzich (@JZDesign)
+### Paywallsv2
+#### 🐞 Bugfixes
+* fix(paywalls): Match Android swipe behaviour for Paywalls V2 carousel (#7857) via Jamie Holwill (@jholwill)
+
+### 🔄 Other Changes
+* Use a dedicated session id for diagnostics events (#8066) via Toni Rico (@tonidero)
+* Fix Customer Center preview tests on Xcode 14.3.1 (#8063) via Monika Mateska (@MonikaMateska)
+* other: attribute checkpoint offering purchases to their hit (#8058) via Facundo Menzella (@facumenzella)
+* Chore(deps): Bump fastlane from 2.241.0 to 2.241.1 (#8059) via dependabot[bot] (@dependabot[bot])
+* feat(customer-center): Add stateful Customer Center preview actions and diagnostics (#7951) via Monika Mateska (@MonikaMateska)
+* docs: require explicit fields in data model initializers (#8057) via Pol Miro (@polmiro)
+
+## 5.96.0
+## RevenueCat SDK
+### ✨ New Features
+* feat(ads): add revenuecat mediator type (#8007) via Peter Porfy (@peterporfy)
+### 🐞 Bugfixes
+* fix(test-store): Forward Test Store purchase attribution context (#8020) via Álvaro Marco (@amarco90)
+* fix(billing plans): use product.id in log messages (#8003) via Will Taylor (@fire-at-will)
+### Checkpoints
+#### 🐞 Bugfixes
+* fix(checkpoints): suppress callbacks for terminal checkpoint errors (#7984) via Rick (@rickvdl)
+* fix(checkpoints): respect preferred locale override in local rules (#7953) via Rick (@rickvdl)
+
+## RevenueCatUI SDK
+### Customer Center
+#### 🐞 Bugfixes
+* Fix Customer Center purchase details and action state (#7948) via Monika Mateska (@MonikaMateska)
+* fix(customer-center): stop the hang on iOS 16 and 17 when the single-purchase screen opens purchase history (#7993) via Facundo Menzella (@facumenzella)
+
+### 🔄 Other Changes
+* test: fix CI failures on main (non-UIKit test compile, offline cache key regex) (#8050) via Toni Rico (@tonidero)
+* Attribute workflow purchases to their launching checkpoint (#8037) via Cesar de la Vega (@vegaro)
+* test(customer-center): fix preview tests compiling on Xcode 14.3.1 (#8046) via Monika Mateska (@MonikaMateska)
+* fix(checkpoints): prevent presentation conflicts from blocking future calls (#8048) via Rick (@rickvdl)
+* Rename simulated error checkpoint identifier (#8047) via JayShortway (@JayShortway)
+* feat(customer-center): Render isolated Customer Center preview paywalls (#8015) via Monika Mateska (@MonikaMateska)
+* chore: route CODEOWNERS review requests to owning teams (#8033) via Cesar de la Vega (@vegaro)
+* Link RevenueCatUI in MagicWeatherSwiftUI (#8039) via Facundo Menzella (@facumenzella)
+* feat(checkpoints): add `CheckpointResult` result container (#8035) via Rick (@rickvdl)
+* docs(remote-config): clarify when diagnostics are enabled (#8004) via Rick (@rickvdl)
+* other(paywalls-tester): list and open flows by id (#7962) via Facundo Menzella (@facumenzella)
+* fix(checkpoints): localize default error presenter messages (#8032) via Rick (@rickvdl)
+* fix(checkpoints): report workflow navigation failures without ending the flow (#8031) via Rick (@rickvdl)
+* fix(checkpoints): route all errors through error presenter (#7994) via Rick (@rickvdl)
+* refactor(checkpoints): simplify error presenter completion (#8012) via Rick (@rickvdl)
+* feat(customer-center): Add isolated Customer Center preview data and actions (#8014) via Monika Mateska (@MonikaMateska)
+* Migrate existing anonymous user IDs when logging in (#8017) via Dave DeLong (@davedelong)
+* Chore(deps): Bump fastlane from 2.240.1 to 2.241.0 (#8019) via dependabot[bot] (@dependabot[bot])
+* feat(ads): add new capture methods (#7988) via Peter Porfy (@peterporfy)
+* fix(checkpoints): log unknown checkpoint hit as informational (#7970) via Rick (@rickvdl)
+
+## 5.95.0
+## RevenueCat SDK
+### ✨ New Features
+* feat(ads): allow manual rewarded ad earned tracking (#7954) via Pol Miro (@polmiro)
+### 🐞 Bugfixes
+* Render lifetime period variables on Paywalls V2 (#7798) via Josh Holtz (@joshdholtz)
+### Checkpoints
+#### 🐞 Bugfixes
+* fix(checkpoints): Prevent duplicate workflow error alerts when an error presenter is configured (#7981) via Rick (@rickvdl)
+### Paywallsv2
+#### ✨ New Features
+* Open the in-app web checkout from the purchase button (#7862) via Antonio Pallares (@ajpallares)
+
+## RevenueCatUI SDK
+### Paywallsv2
+#### 🐞 Bugfixes
+* fix: a tab switch can show the previous tab's image (#7975) via Facundo Menzella (@facumenzella)
+
+### 🔄 Other Changes
+* Stop the web checkout page flickering after the sheet is dragged (#7983) via Antonio Pallares (@ajpallares)
+* other(workflows): maestro flow for the experiment variant after a log in (#7922) via Facundo Menzella (@facumenzella)
+* Expose subscriber attributes publicly (#7968) via Dave DeLong (@davedelong)
+* Retry a rate-limited hosted checkout status request (#7972) via Antonio Pallares (@ajpallares)
+* Report a hosted checkout purchase as started (#7967) via Antonio Pallares (@ajpallares)
+* Track how a hosted checkout that never opens ended (#7939) via Antonio Pallares (@ajpallares)
+* Keep the web checkout usable when a step fails or its process ends (#7966) via Antonio Pallares (@ajpallares)
+* Report the transaction a hosted checkout made to onPurchaseCompleted (#7940) via Antonio Pallares (@ajpallares)
+* Decode the purchase a succeeded hosted checkout session made (#7937) via Antonio Pallares (@ajpallares)
+* Show hosted checkout alerts from the paywall instead of the purchase button (#7928) via Antonio Pallares (@ajpallares)
+* Fix crash in async PurchasesDelegateTests from MockOperationDispatcher race (#7964) via Antonio Pallares (@ajpallares)
+* Bump CI to Ruby 3.3 (#7963) via Josh Holtz (@joshdholtz)
+
+## 5.94.0
+## RevenueCat SDK
+### 🐞 Bugfixes
+* fix(paywalls): videos with fit width not rendering (#7958) via Sufi Gaffar (@sufigaffar)
+
+## RevenueCatUI SDK
+### ✨ New Features
+* feat(paywalls): show the branch loading screen for every user (#7947) via Facundo Menzella (@facumenzella)
+* feat(workflows): turn on workflow branch routing (#7908) via Facundo Menzella (@facumenzella)
+### 🐞 Bugfixes
+* [EXTERNAL] Add accessibility header trait to legacy v1 paywall titles (#5909) via @shiftingsand (#7943) via Facundo Menzella (@facumenzella)
+
+### 🔄 Other Changes
+* Fix Swift 5.10 build error in TransactionMetadataSyncHelper (#7959) via Antonio Pallares (@ajpallares)
+* Don't retain TransactionMetadataSyncHelper while its delayed sync is pending (#7933) via Antonio Pallares (@ajpallares)
+
+## 5.93.0
+## RevenueCat SDK
+### ✨ New Features
+* feat(paywalls): prewarm videos for current locale (#7915) via Sufi Gaffar (@sufigaffar)
+* feat(paywalls): implement support for localized videos on iOS (#7914) via Sufi Gaffar (@sufigaffar)
+### 🐞 Bugfixes
+* fix(paywalls): use video size for thumbnail overlay (#7918) via Sufi Gaffar (@sufigaffar)
+
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* fix(paywalls): use the passed Offering instance for matching workflow steps (#7932) via Toni Rico (@tonidero)
+* FIX(Paywalls) Custom Component not rendering in iOS 27 (#7897) via Jacob Rakidzich (@JZDesign)
+* Report cancelled paywall purchases even when CustomerInfo can't be fetched (#7895) via Antonio Pallares (@ajpallares)
+* Remove video fade-in over the paywall thumbnail (#7905) via Cesar de la Vega (@vegaro)
+### Paywallsv2
+#### ✨ New Features
+* FEAT(Paywalls) enable min/max sizing (#7904) via Jacob Rakidzich (@JZDesign)
+#### 🐞 Bugfixes
+* Honor explicit no-scroll on root z-layer paywalls (#7870) via Josh Holtz (@joshdholtz)
+### Customer Center
+#### 🐞 Bugfixes
+* Customer Center: fix crash on iOS 17 and 18 with Xcode 27 builds (#7917) via Facundo Menzella (@facumenzella)
+
+### 🔄 Other Changes
+* other: expose StoreProduct.id internally (#7930) via Will Taylor (@fire-at-will)
+* Confirm a kept hosted checkout once when its page succeeds during a buy tap (#7927) via Antonio Pallares (@ajpallares)
+* Let the backend decide which hosted checkout session the customer continues (#7910) via Antonio Pallares (@ajpallares)
+* Confirm a hosted checkout whose page succeeds after the sheet was closed (#7891) via Antonio Pallares (@ajpallares)
+* Keep a paywall's hosted checkout so buying again carries on with it (#7890) via Antonio Pallares (@ajpallares)
+* Resume a customer's previous hosted checkout session (#7889) via Antonio Pallares (@ajpallares)
+* Resolve workflow offerings through a single WorkflowOfferings wrapper (#7938) via Toni Rico (@tonidero)
+* Add Maestro flow for developer-provided offering filtering packages (#7934) via Toni Rico (@tonidero)
+* other: send fallback_original_step_id and always send blob_ref on workflow events (#7878) via Facundo Menzella (@facumenzella)
+* Add checkpoint testing to PaywallsTester (#7923) via Rick (@rickvdl)
+* feat(checkpoints): resolve subscriber dimensions from config and receipts endpoints (#7919) via Rick (@rickvdl)
+* feat(checkpoints): read subscriber dimensions from remote config (#7902) via Rick (@rickvdl)
+* Use shared Sentry CI metadata action (#7854) via Rick (@rickvdl)
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal from `c3e3afe` to `4c49d48` (#7921) via dependabot[bot] (@dependabot[bot])
+* feat(checkpoints): add error presenter API (#7901) via Rick (@rickvdl)
+* feat(checkpoints): add presentation modes to checkpoint flows (#7894) via Rick (@rickvdl)
+* other(workflows): pin each user to a variant in the experiment maestro flow (#7896) via Facundo Menzella (@facumenzella)
+* other(workflows): route the first step with the workflow's initial trigger (#7879) via Facundo Menzella (@facumenzella)
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal from `9f7a03e` to `c3e3afe` (#7909) via dependabot[bot] (@dependabot[bot])
+* Add Maestro flow for a workflow screen without text (#7899) via Facundo Menzella (@facumenzella)
+* Tell the customer when the hosted checkout cannot be started (#7851) via Antonio Pallares (@ajpallares)
+* Confirm hosted checkout purchases with an alert before reporting them (#7888) via Antonio Pallares (@ajpallares)
+* Settle hosted checkout paywalls on what the backend confirms (#7887) via Antonio Pallares (@ajpallares)
+* Poll the hosted checkout session before settling an in-app web purchase (#7886) via Antonio Pallares (@ajpallares)
+* Add the hosted checkout session status endpoint (#7885) via Antonio Pallares (@ajpallares)
+* Remove the hosted checkout cancel URL (#7881) via Antonio Pallares (@ajpallares)
+* Title the already-owned hosted checkout alert as a purchase (#7893) via Antonio Pallares (@ajpallares)
+* AGENTS.md update 2026 September (#7884) via cursor[bot] (@cursor[bot])
+* feat(ads): send ad unit id to backend during reward polling (#7872) via Peter Porfy (@peterporfy)
+* feat(diagnostics): support collection through SDK settings with explicit developer approval (#7815) via Rick (@rickvdl)
+* refactor(remote-config): introduce config lifecycle observers (#7875) via Rick (@rickvdl)
+* other(paywalls): extract prototype skeleton UI (#7873) via Facundo Menzella (@facumenzella)
+
+## 5.92.0
+## RevenueCat SDK
+### ✨ New Features
+* refactor(ads): rename rewarded ad prompt types to AdRewardPrompt* (#7880) via Drago Crnjac (@popcorn)
+* feat(ads): track rewarded ad prompt shown and accepted events (#7858) via Drago Crnjac (@popcorn)
+* Allow opting in to external purchase custom links (experimental) (#7809) via Antonio Pallares (@ajpallares)
+### 🐞 Bugfixes
+* fix(customerinfo): notify observers when active entitlements change (#7820) via Peter Porfy (@peterporfy)
+### 📦 Dependency Updates
+* [RENOVATE] Update dependency revenuecat to v4.6.2 (#7847) via RevenueCat Git Bot (@RCGitBot)
+
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* Fix(paywalls) Crash on logout (#7836) via Jacob Rakidzich (@JZDesign)
+### Customer Center
+#### 🐞 Bugfixes
+* Fix Customer Center survey title wrapping on iOS 26 (#7843) via Josh Holtz (@joshdholtz)
+### Paywallsv2
+#### 🐞 Bugfixes
+* Fix Paywalls V2 picking a random regional locale (#7835) via Jamie Holwill (@jholwill)
+
+### 🔄 Other Changes
+* Run RevenueCatUI tests on macOS (#7869) via Facundo Menzella (@facumenzella)
+* Enable signature verification for web purchase redemption (#7874) via Rick (@rickvdl)
+* other(workflows): route a branch trigger action to the step its audiences pick (#7853) via Facundo Menzella (@facumenzella)
+* Chore(Paywalls): Add DEBUG-only JSON paywall preview renderer (#7746) via Jacob Rakidzich (@JZDesign)
+* Chore(Paywalls): Apply min/max to Fill sizes only (#7770) via Jacob Rakidzich (@JZDesign)
+* Fix iOS AdMob capture method (#7844) via Pol Miro (@polmiro)
+* Use a positive simulator external purchase setting (#7856) via Antonio Pallares (@ajpallares)
+* [SDK-4501] Add `is_synced` to `customer_info` purchase records (#7849) via Toni Rico (@tonidero)
+* refactor(checkpoints): rename invite-only API SPI (#7852) via Rick (@rickvdl)
+* Allow web purchases in the simulator regardless of storefront (experimental) (#7828) via Antonio Pallares (@ajpallares)
+* Tell ineligible customers a web purchase is unavailable (#7831) via Antonio Pallares (@ajpallares)
+* Offer no external purchase outside the storefronts the backend allows (#7791) via Antonio Pallares (@ajpallares)
+* Chore(deps): Bump fastlane-plugin-sentry from 2.7.0 to 2.8.0 (#7850) via dependabot[bot] (@dependabot[bot])
+* Chore(deps): Bump rubyzip from 2.4.1 to 3.4.0 in /Tests/InstallationTests/CocoapodsInstallation (#7845) via dependabot[bot] (@dependabot[bot])
+* feat(remote-config): add SDK settings config provider (#7813) via Rick (@rickvdl)
+* Give web checkout requests their own backend lane (#7774) via Antonio Pallares (@ajpallares)
+* feat(remote-config): prewarm checkpoint rules and audiences (#7781) via Rick (@rickvdl)
+* Tell the customer when they already own what the in-app checkout would sell (#7756) via Antonio Pallares (@ajpallares)
+* Let a Test Store key run the in-app web checkout and Apple's flow (#7750) via Antonio Pallares (@ajpallares)
+* Present the in-app web checkout when external purchases do not apply (#7749) via Antonio Pallares (@ajpallares)
+
+## 5.91.0
+## RevenueCat SDK
+### 🐞 Bugfixes
+* Prevent subscriber attribute sync before CustomerInfo is available (#7793) via Rick (@rickvdl)
+
+## RevenueCatUI SDK
+### ✨ New Features
+* [EXTERNAL] Hide decorative paywall media from VoiceOver (#7545) via @t9mike (#7702) via Facundo Menzella (@facumenzella)
+### 🐞 Bugfixes
+* Fix(Paywalls): Prevent Fill children from expanding the paywall root (#7782) via Jacob Rakidzich (@JZDesign)
+* Fix(Paywalls) Support Web Views in looping carousels (#7688) via Jacob Rakidzich (@JZDesign)
+### Paywallsv2
+#### 🐞 Bugfixes
+* fix: keep VoiceOver inside the bottom sheet when the paywall scrolls (#7810) via Facundo Menzella (@facumenzella)
+* Fix relative discounts for workflow paywalls with plans in sheets (#7775) via Josh Holtz (@joshdholtz)
+
+### 🔄 Other Changes
+* other: maestro e2e notifications on recovery, and run the workflow flows like e2e (#7807) via Facundo Menzella (@facumenzella)
+* other: Add trace_id to the checkpoint hit event (#7811) via Facundo Menzella (@facumenzella)
+* Add signature verification failure context to diagnostics (#7800) via Rick (@rickvdl)
+* Extract signature verification failure reasons (#7777) via Rick (@rickvdl)
+* other(workflows): maestro flows for workflow experiments (#7805) via Facundo Menzella (@facumenzella)
+* other(billing plans): run SKConfig unit + integration tests for billing plans (#6899) via Will Taylor (@fire-at-will)
+* other(CI): introduce iOS 27 CI jobs (#7705) via Will Taylor (@fire-at-will)
+* Chore(deps): Bump fastlane-plugin-sentry from 2.6.3 to 2.7.0 (#7795) via dependabot[bot] (@dependabot[bot])
+* Only announce backend integration test successes on recovery (#7776) via Facundo Menzella (@facumenzella)
+* Chore(deps): Bump fastlane from 2.240.0 to 2.240.1 (#7796) via dependabot[bot] (@dependabot[bot])
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal from `a65e499` to `9f7a03e` (#7794) via dependabot[bot] (@dependabot[bot])
+* Auto-approve the next-version SNAPSHOT PR (#7792) via Álvaro Brey (@AlvaroBrey)
+* Chore(deps): Bump fastlane-plugin-sentry from 2.6.1 to 2.6.3 (#7772) via dependabot[bot] (@dependabot[bot])
+* fix(checkpoints): only continue flows for restores that grant access (#7771) via Rick (@rickvdl)
+* feat(checkpoints): follow-up improvements (#7752) via Rick (@rickvdl)
+* Upload iOS size analysis builds to Sentry (#7275) via Rick (@rickvdl)
+* refactor(checkpoints): disable exit offers for checkpoint paywalls (#7761) via Rick (@rickvdl)
+* feat(checkpoints): add app-owned offering presenter API (#7626) via Rick (@rickvdl)
+* docs: Link the paywall interaction event reference (#7732) via Álvaro Brey (@AlvaroBrey)
+
+## 5.90.2
+## RevenueCat SDK
+### 🐞 Bugfixes
+* Fix fallback config signature verification for 304 responses (#7753) via Rick (@rickvdl)
+
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* fix: keep VoiceOver inside the bottom sheet (#7703) via Facundo Menzella (@facumenzella)
+### Paywallsv2
+#### 🐞 Bugfixes
+* fix: switching tabs kept the previous tab's plan selected (#7757) via Facundo Menzella (@facumenzella)
+
+### 🔄 Other Changes
+* Chore(Paywalls): gate min/max size JSON decoding behind a compiler flag (#7735) via Jacob Rakidzich (@JZDesign)
+* Chore(deps): Bump fastlane from 2.239.0 to 2.240.0 (#7764) via dependabot[bot] (@dependabot[bot])
+
+## 5.90.1
+## RevenueCat SDK
+### 🐞 Bugfixes
+* Do not apply a previous user's CustomerInfo after an identity change (#7758) via Toni Rico (@tonidero)
+
+### 🔄 Other Changes
+* ci: approve the release hold automatically when the release PR is approved (#7760) via Álvaro Brey (@AlvaroBrey)
+
+## 5.90.0
+## RevenueCat SDK
+### 🐞 Bugfixes
+* fix: preserve errors when Result's Success is inferred as optional (#7723) via Antonio Pallares (@ajpallares)
+
+## RevenueCatUI SDK
+### ✨ New Features
+* feat(paywalls): add `offer_price_with_zero` variables (#7684) via Facundo Menzella (@facumenzella)
+### 🐞 Bugfixes
+* [EXTERNAL]  Announce the package selection state to VoiceOver (#7545) via @t9mike (#7701) via Facundo Menzella (@facumenzella)
+* Fix original paywall footer layout on iOS 27 (#7700) via Josh Holtz (@joshdholtz)
+* [EXTERNAL] Package terms as words instead of abbreviations (#7545) via @t9mike (#7698) via Facundo Menzella (@facumenzella)
+* [EXTERNAL] Expose markdown links as VoiceOver custom actions (#7545) via @t9mike (#7680) via Facundo Menzella (@facumenzella)
+### Paywallsv2
+#### 🐞 Bugfixes
+* fix: keep fixed stack size when overflow is scroll (#7652) via Facundo Menzella (@facumenzella)
+
+### 🔄 Other Changes
+* other(workflows): decode branch trigger action (#7613) via Facundo Menzella (@facumenzella)
+* other: report what a checkpoint resolved to on the hit event (#7729) via Facundo Menzella (@facumenzella)
+* Add the hosted checkout entry point the paywall can call (#7657) via Antonio Pallares (@ajpallares)
+* Decode the hosted web checkout purchase button method (#7653) via Antonio Pallares (@ajpallares)
+* Present the checkout web view in a bottom sheet (#7642) via Antonio Pallares (@ajpallares)
+* Add the checkout web view host (#7623) via Antonio Pallares (@ajpallares)
+* feat(checkpoints): add gate-focused checkpoint API (#7621) via Rick (@rickvdl)
+* feat(checkpoints): distinguish back navigation from close actions (#7685) via Rick (@rickvdl)
+* Skip StaticString tests (#7713) via Dave DeLong (@davedelong)
+* refactor(checkpoints): remove checkpoint listener API (#7672) via Rick (@rickvdl)
+* feat(checkpoints): Resolve the offering per workflow step (#7658) via Rick (@rickvdl)
+* Warn when configure app user ID differs from cached ID (#7694) via Rick (@rickvdl)
+* Apply the PaywallsTester entitlements file in the Tuist target (#7690) via Antonio Pallares (@ajpallares)
+* other: echo step experiment params on workflow events (#7659) via Facundo Menzella (@facumenzella)
+* Compare object keys by UTF-16 code unit in the rules engine (#7562) via Antonio Pallares (@ajpallares)
+* [EXTERNAL] Add the decorative media paywall fixture and accessibility control view (#7545) via @t9mike (#7676) via Facundo Menzella (@facumenzella)
+
+## 5.89.0
+## RevenueCat SDK
+### ✨ New Features
+* feat(ads): ad tracking and rewarded ad grants beta (#7490) via Peter Porfy (@peterporfy)
+### 🐞 Bugfixes
+* Fix Paywall V2 rendering when components are provided by an offering (#7655) via Rick (@rickvdl)
+* fix: send X-Is-Sandbox header when using a Test Store API key (#7624) via Álvaro Brey (@AlvaroBrey)
+* Fix URL-open publishing on a background thread (#7631) via Rick (@rickvdl)
+
+## RevenueCatUI SDK
+### ✨ New Features
+* feat(paywalls): Add onPaywallInteraction callback (#7583) via Álvaro Brey (@AlvaroBrey)
+### 🐞 Bugfixes
+* fix: use each rule's own badge contents (#7532) via Facundo Menzella (@facumenzella)
+### Paywallsv2
+#### ✨ New Features
+* Run Apple's external purchase flow before opening a web purchase link (experimental) (#7663) via Antonio Pallares (@ajpallares)
+* Add window size conditions for paywall component overrides (#7645) via Josh Holtz (@joshdholtz)
+* Feat(Paywalls): Underline text support (#5935) via Jacob Rakidzich (@JZDesign)
+#### 🐞 Bugfixes
+* Present sheet content only after its first layout pass (#7630) via Facundo Menzella (@facumenzella)
+### Customer Center
+#### ✨ New Features
+* feat(customer center): show Resubscribe for cancelled subscriptions (#7617) via Facundo Menzella (@facumenzella)
+#### 🐞 Bugfixes
+* fix(customer center): hide refund and change plan on family-shared subs (#7605) via Facundo Menzella (@facumenzella)
+
+### 🔄 Other Changes
+* Prepare one external purchase at a time (#7671) via Antonio Pallares (@ajpallares)
+* Add a dangerous setting for external purchase custom links (#7662) via Antonio Pallares (@ajpallares)
+* Tell payment authorization apart from external purchase eligibility (#7667) via Antonio Pallares (@ajpallares)
+* Answer canMakePayments through AppStore rather than SKPaymentQueue (#7669) via Antonio Pallares (@ajpallares)
+* Remove assertion (#7665) via Dave DeLong (@davedelong)
+* feat(checkpoints): log checkpoint rule evaluation (#7650) via Rick (@rickvdl)
+* refactor(checkpoints): remove backend predicate results (#7603) via Rick (@rickvdl)
+* fix(checkpoints): fix audience loading and missing-dimension evaluation (#7602) via Rick (@rickvdl)
+* fix(checkpoints): ensure remote config reads are generation consistent (#7575) via Rick (@rickvdl)
+* Chore(deps): Bump fastlane from 2.238.0 to 2.239.0 (#7654) via dependabot[bot] (@dependabot[bot])
+* Skip the external purchase flow when configured with a Test Store key (#7643) via Antonio Pallares (@ajpallares)
+* Add the manager that orchestrates the external purchase StoreKit calls (#7628) via Antonio Pallares (@ajpallares)
+* feat(remote-config): remove the remote config session kill switch (#7524) via Rick (@rickvdl)
+* Add the networking layer for starting a hosted checkout (#7627) via Antonio Pallares (@ajpallares)
+* Add the networking layer for registering external purchase tokens (#7596) via Antonio Pallares (@ajpallares)
+* Add an internal wrapper over StoreKit's ExternalPurchaseCustomLink (#7594) via Antonio Pallares (@ajpallares)
+* feat(Checkpoints): namespace checkpoint result and context types (#7570) via Rick (@rickvdl)
+* fix(Checkpoints): Fail rule resolution when the app user changes (#7554) via Rick (@rickvdl)
+* feat(Checkpoints): Cache subscriber dimensions and evaluate rules against them (#7553) via Rick (@rickvdl)
+* feat(Checkpoints): Add customer purchases and entitlements as rule evaluation properties (#7550) via Rick (@rickvdl)
+* feat(Checkpoints): Reshape rule evaluation properties (#7544) via Rick (@rickvdl)
+* feat(Checkpoints): consume canonical audience configuration (#7543) via Rick (@rickvdl)
+* Remove unused shouldWarnCustomersAboutMultipleSubscriptions (#7618) via Facundo Menzella (@facumenzella)
+* Expand "isAnonymous" check (#7591) via Dave DeLong (@davedelong)
+* Add IAM-specific webbilling paths (#7572) via Dave DeLong (@davedelong)
+* ci: bump external PR notifications workflow to v8 (#7604) via Álvaro Brey (@AlvaroBrey)
+* Remove the transform entry point from the rules engine (#7576) via Antonio Pallares (@ajpallares)
+* ci: notify external PRs feed on PRs from outside the org (#7601) via Álvaro Brey (@AlvaroBrey)
+* Add `DangerousSettings.forceAllowTestStoreInReleaseBuilds` (#7600) via Toni Rico (@tonidero)
+* Remove access token revocation (#7573) via Dave DeLong (@davedelong)
+* Chore(Paywalls): Update models to support min/max sizes (#7590) via Jacob Rakidzich (@JZDesign)
+* Move the shared web view code out of the paywall component folder (#7598) via Antonio Pallares (@ajpallares)
+
+## 5.88.0
+## RevenueCat SDK
+### 🐞 Bugfixes
+* Surface attribute sync errors when fetching offerings (#7539) via Rick (@rickvdl)
+* Fall back to "en" when a workflow screen omits `default_locale` (#7523) via Monika Mateska (@MonikaMateska)
+* Cache web purchase redemption CustomerInfo for the initiating App User ID (#7533) via Rick (@rickvdl)
+
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* feat: Give the paywall sticky footer a bottom margin in mac and vision devices (#7560) via Facundo Menzella (@facumenzella)
+* [EXTERNAL] Give the paywall sticky footer a bottom margin where there is no safe area (#7548) via @t9mike (#7559) via Facundo Menzella (@facumenzella)
+* Fix(Paywalls MacOS) resolve an attribute graph cycle hang/crash (#7480) via Jacob Rakidzich (@JZDesign)
+### Paywallsv2
+#### ✨ New Features
+* Feat(Paywalls): Web Views can observe paywall data (#7542) via Jacob Rakidzich (@JZDesign)
+#### 🐞 Bugfixes
+* fix: resolve the paywall video when the appearance changes (#7569) via Facundo Menzella (@facumenzella)
+### Customer Center
+#### 🐞 Bugfixes
+* fix(customer center): show the most recent one-time purchases (#7534) via Facundo Menzella (@facumenzella)
+
+### 🔄 Other Changes
+* Share one arity check across the strict operators (#7571) via Antonio Pallares (@ajpallares)
+* Add rc.regexReplace custom operator (#7558) via Antonio Pallares (@ajpallares)
+* Add rc.regexExtract custom operator (#7557) via Antonio Pallares (@ajpallares)
+* Add rc.regexMatch custom operator (#7556) via Antonio Pallares (@ajpallares)
+* Remove the rc.length and rc.indexOf custom operators (#7568) via Antonio Pallares (@ajpallares)
+* feat(Checkpoints): refine result and listener APIs (#7526) via Rick (@rickvdl)
+* Index substr by UTF-16 code unit (#7552) via Antonio Pallares (@ajpallares)
+* Chore(deps): Bump fastlane from 2.237.0 to 2.238.0 (#7565) via dependabot[bot] (@dependabot[bot])
+* Add rc.indexOf custom operator (#7555) via Antonio Pallares (@ajpallares)
+* Gate the iOS 17 scroll anchor snapshot test behind Xcode 15 (#7564) via Facundo Menzella (@facumenzella)
+* Compare strings by UTF-16 code unit in the rules engine (#7518) via Antonio Pallares (@ajpallares)
+* Match the separator by code unit in rc.split (#7551) via Antonio Pallares (@ajpallares)
+* Add rc.let custom operator (#7506) via Antonio Pallares (@ajpallares)
+* Chore(Paywalls): Create Web View Context - #7530 (#7541) via Jacob Rakidzich (@JZDesign)
+* Add rc.slice custom operator (#7505) via Antonio Pallares (@ajpallares)
+* Add rc.sortBy custom operator (#7504) via Antonio Pallares (@ajpallares)
+* Expose access token via AuthenticationDelegate (#7536) via Dave DeLong (@davedelong)
+* Unify internal authentication delegate (#7547) via Dave DeLong (@davedelong)
+* Expose OIDC and Firebase identities (#7537) via Dave DeLong (@davedelong)
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal from `7dd9ab9` to `6db1da0` (#7540) via dependabot[bot] (@dependabot[bot])
+* (Internal) Spend virtual currencies (#7507) via Dave DeLong (@davedelong)
+* chore: don't run danger on main (#7503) via Cesar de la Vega (@vegaro)
+* refactor(Checkpoints): remove Objective-C compatibility (#7515) via Rick (@rickvdl)
+* refactor(Checkpoints): remove CheckpointParams from the public API (#7512) via Rick (@rickvdl)
+
+## 5.87.1
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* fix: Keep a duplicate package component's promo offer code (#7521) via Facundo Menzella (@facumenzella)
+### Paywallsv2
+#### 🐞 Bugfixes
+* fix(paywalls): add user context to custom web checkout URLs (#7520) via Cesar de la Vega (@vegaro)
+
+### 🔄 Other Changes
+* ci: delete the per-PR machinery and the dedup the main-only API feed made dead (#7516) via Álvaro Brey (@AlvaroBrey)
+* refactor(Checkpoints): consolidate result types (#7510) via Rick (@rickvdl)
+* feat(Checkpoints): refine public API (#7508) via Rick (@rickvdl)
+
+## 5.87.0
+## RevenueCat SDK
+### ✨ New Features
+* feat(singular) add $singularDeviceId subscriber attribute for Singular V2 (#7488) via Guillem Corominas (@guillemcorominas)
+
+## RevenueCatUI SDK
+### Paywallsv2
+#### ✨ New Features
+* Feat(Paywalls): Web View Prewarming (#7470) via Jacob Rakidzich (@JZDesign)
+
+### 🔄 Other Changes
+* Name dropping build metadata unvalidated as a semver concession (#7502) via Antonio Pallares (@ajpallares)
+* Announce public API changes from main only (#7500) via Facundo Menzella (@facumenzella)
+* Refresh two rules engine doc comments that outlived their examples (#7498) via Antonio Pallares (@ajpallares)
+* Add rc.semverCompare custom operator (#7472) via Antonio Pallares (@ajpallares)
+* Remove unused background.jpg asset from RevenueCatUI (#7489) via Monika Mateska (@MonikaMateska)
+* feat(checkpoints): add subscriber attribute editor to CheckpointTester (#7491) via Rick (@rickvdl)
+
+## 5.86.0
+## RevenueCat SDK
+### ✨ New Features
+* feat: add confirmInScene & confirmInWindow purchase params (#4779) via Will Taylor (@fire-at-will)
+* feat: Expose displayName and originalPurchaseDate on NonSubscriptionTransaction (#7471) via Facundo Menzella (@facumenzella)
+* Track checkpoint hits through the analytics events pipeline (#7447) via Facundo Menzella (@facumenzella)
+
+## RevenueCatUI SDK
+### Paywallsv2
+#### 🐞 Bugfixes
+* Remove already-subscribed logic from paywalls (#7487) via Antonio Pallares (@ajpallares)
+* fix(paywalls): render `product.offer_price` with the same currency format as other prices (#7270) via Cesar de la Vega (@vegaro)
+* Fix workflows ignoring `zero_decimal_place_countries` (#7474) via Cesar de la Vega (@vegaro)
+### Customer Center
+#### 🐞 Bugfixes
+* Fix Customer Center prices for subscriptions from different Apple IDs (#7427) via Cesar de la Vega (@vegaro)
+
+### 🔄 Other Changes
+* Remove `@objc` from the new `confirmIn` purchase params (#7493) via Antonio Pallares (@ajpallares)
+* Add a transform entry point to the rules engine (#7486) via Antonio Pallares (@ajpallares)
+* Add nested variable rc.lower fixture case (#7484) via Antonio Pallares (@ajpallares)
+* [CI] Collapse the two check-api-changes jobs into one (#7476) via Antonio Pallares (@ajpallares)
+* Add rc.entries and rc.fromEntries custom operators (#7435) via Antonio Pallares (@ajpallares)
+* Raise an error for unresolved variables instead of degrading to null (#7460) via Antonio Pallares (@ajpallares)
+* Adopt shared Renovate config (#7485) via Álvaro Brey (@AlvaroBrey)
+* Add unwrapped rc.length fixture case (#7483) via Antonio Pallares (@ajpallares)
+* Add rc.split custom operator (#7473) via Antonio Pallares (@ajpallares)
+* Inject and refresh IAM tokens (#7440) via Dave DeLong (@davedelong)
+* Implement IAM Login Operations (#7439) via Dave DeLong (@davedelong)
+* HTTP Paths can change their absolute path based on IAM enablement (#7422) via Dave DeLong (@davedelong)
+* IAM Login part 2 (#7410) via Dave DeLong (@davedelong)
+* Fix Test run for watch and tvos (#7479) via Jacob Rakidzich (@JZDesign)
+* Bump sdks-common-config to 4.6.1 to cache the mise toolchain (#7478) via Antonio Pallares (@ajpallares)
+* Properly publish API modifications (no add/delete) in the SDK API feed (#7451) via Álvaro Brey (@AlvaroBrey)
+* Chore: Walk the workflow tree to broadcast prewarming data (#7420) via Jacob Rakidzich (@JZDesign)
+* Chore(Paywalls): Invoke the warmer from the coordinator (#7469) via Jacob Rakidzich (@JZDesign)
+* [CI] Build the nine platform swiftinterfaces in parallel (#6454) via Antonio Pallares (@ajpallares)
+* Fix(CI): Skip tests on unsupported os versions (#7477) via Jacob Rakidzich (@JZDesign)
+* Chore: Create WebBundleCachePrewarmer (#7429) via Jacob Rakidzich (@JZDesign)
+* Add rc.lower and rc.upper custom operators (#7436) via Antonio Pallares (@ajpallares)
+* Fix(CI): Correct type and add compiler check for old xcode version support (#7462) via Jacob Rakidzich (@JZDesign)
+* Chore: Signal purchases-ui on purchases configuration (#7407) via Jacob Rakidzich (@JZDesign)
+* Chore: Set up mechanism for WebView Caching (started with Clearing) (#7409) via Jacob Rakidzich (@JZDesign)
+* Rename the checkpoint event's `session_id` to `app_session_id` (#7459) via Cesar de la Vega (@vegaro)
+* Add rc.length operator for strings and arrays (#7437) via Antonio Pallares (@ajpallares)
+
+## 5.85.0
+## RevenueCat SDK
+### ✨ New Features
+* feat(ads): admob adapter support for reward tracking (#7344) via Peter Porfy (@peterporfy)
+### 🐞 Bugfixes
+* fix: order queue receipt post after in-flight purchase post (#7072) via Antonio Pallares (@ajpallares)
+
+## RevenueCatUI SDK
+### Paywallsv2
+#### 🐞 Bugfixes
+* Fix font scaling setting on workflow paywalls (#7428) via Cesar de la Vega (@vegaro)
+
+### 🔄 Other Changes
+* Add rc.rootVar operator for root scope in RulesEngine (#7432) via Antonio Pallares (@ajpallares)
+* feat(checkpoints): Add the app's subscriber attributes as a rules dimension (#7443) via Rick (@rickvdl)
+* feat(checkpoints): Add date and record collection rules dimension values (#7442) via Rick (@rickvdl)
+* feat(Checkpoints): validate checkpoint identifiers (#7441) via Rick (@rickvdl)
+* Read the SDK API feed channel from the CI context (#7446) via Álvaro Brey (@AlvaroBrey)
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal from `7fbbe66` to `7dd9ab9` (#7449) via dependabot[bot] (@dependabot[bot])
+* Add Scope plumbing and custom operator extension point (#7433) via Antonio Pallares (@ajpallares)
+* Announce a public API change in the SDK API feed once per PR (#7431) via Álvaro Brey (@AlvaroBrey)
+
+## 5.84.0
+## RevenueCat SDK
+### ✨ New Features
+* feat(ads): add optional tracking metadata to pollRewardVerification (#7341) via Peter Porfy (@peterporfy)
+### 🐞 Bugfixes
+* fix(paywalls): Resolve bundled fonts by name before downloading (#7394) via Monika Mateska (@MonikaMateska)
+* fix(paywalls): tolerate duplicate font names when registering (#7396) via Monika Mateska (@MonikaMateska)
+
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* fix(paywalls): don't leave a hidden package selected on paywalls with tabs (#7404) via Facundo Menzella (@facumenzella)
+
+### 🔄 Other Changes
+* Evaluate checkpoint audiences 2/2 (#7426) via Facundo Menzella (@facumenzella)
+* Label the platform and inline declarations in the API feed message (#7425) via Álvaro Brey (@AlvaroBrey)
+* Unify custom variable validation across paywall entry points (#7406) via Rick (@rickvdl)
+* feat(checkpoints): expose CheckpointParams custom variables as paywall custom variables (#7403) via Rick (@rickvdl)
+* Chore: Convert to Set to Array on WebBunbleEventBus (#7430) via Jacob Rakidzich (@JZDesign)
+* Evaluate checkpoint audiences 1/2 (#7414) via Facundo Menzella (@facumenzella)
+* feat(checkpoints): Support headless offering checkpoints (#7405) via Facundo Menzella (@facumenzella)
+* feat(ads): add AdRewardGranted ad tracking event (#7335) via Peter Porfy (@peterporfy)
+* feat(checkpoints): Integrate Checkpoint audience rules (#7401) via Rick (@rickvdl)
+* refactor(checkpoints): Reuse CustomVariableValue for checkpoint parameters (#7400) via Rick (@rickvdl)
+* Fix tvOS paywall cache warming test compilation (#7416) via Rick (@rickvdl)
+* Remove duplicate Slack failure notifications (#7413) via Cesar de la Vega (@vegaro)
+* IAM Login, Part 1 (#7398) via Dave DeLong (@davedelong)
+* feat(checkpoints): add store dimensions for local rule evaluation (#7399) via Rick (@rickvdl)
+* feat(checkpoints): support custom variables in local rules (#7393) via Rick (@rickvdl)
+* feat(checkpoints): add device dimensions for local rule evaluation (#7391) via Rick (@rickvdl)
+
+## 5.83.2
+## RevenueCat SDK
+### 🐞 Bugfixes
+* fix(remote-config): Fix misleading ui_config warnings for projects without paywalls (#7389) via Rick (@rickvdl)
+
+## RevenueCatUI SDK
+### 🐞 Bugfixes
+* fix(paywalls): don't leave a hidden package selected by default (#7380) via Facundo Menzella (@facumenzella)
+* Add accessibility labels for some paywall buttons (#7357) via Facundo Menzella (@facumenzella)
+* fix(paywalls): dismiss the UIKit exit offer instead of deferring to the host (#7371) via Facundo Menzella (@facumenzella)
+### Paywallsv2
+#### 🐞 Bugfixes
+* fix(paywalls-v2): select each tab's own default package on workflows (#7373) via Facundo Menzella (@facumenzella)
+
+### 🔄 Other Changes
+* feat(checkpoints): Add local rules evaluation foundation (#7306) via Rick (@rickvdl)
+* feat(checkpoints): Resolve checkpoints from remote configuration (#7385) via Rick (@rickvdl)
+* feat(checkpoints): Expand CheckpointTester use cases (#7382) via Rick (@rickvdl)
+* refactor(checkpoints): Only expose APIs behind a feature flag (#7381) via Rick (@rickvdl)
+* Chore: reduce component tree traversals on cache warming (#7379) via Jacob Rakidzich (@JZDesign)
+* Ingest audiences config topic (#7390) via Cesar de la Vega (@vegaro)
+* Chore: Create WebBundleEventBus (#7386) via Jacob Rakidzich (@JZDesign)
+* Chore(deps): Bump json from 2.20.0 to 2.21.2 (#7387) via dependabot[bot] (@dependabot[bot])
+* fix(checkpoints): Refine unknown checkpoint and workflow resolution (#7384) via Rick (@rickvdl)
+* Ingest the checkpoints config topic (#7370) via Facundo Menzella (@facumenzella)
+* feat(checkpoints): UI presentation (#7368) via Rick (@rickvdl)
+* feat(checkpoints): core engine (#7365) via Rick (@rickvdl)
+* feat(checkpoints): CheckpointTester app (#7375) via Rick (@rickvdl)
+* feat(checkpoints): public API surface (#7361) via Rick (@rickvdl)
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal from `b4e1e7f` to `7fbbe66` (#7378) via dependabot[bot] (@dependabot[bot])
+* test(paywalls): Maestro flow for closing the exit offer from UIKit (#7372) via Facundo Menzella (@facumenzella)
+
+## 5.83.1
+## RevenueCatUI SDK
+### Paywallsv2
+#### 🐞 Bugfixes
+* Fix web_view component flashing on paywall load (#7318) via Antonio Pallares (@ajpallares)
+* fix(paywalls): apply tab state rules on workflow-backed paywalls (#7347) via Álvaro Brey (@AlvaroBrey)
+
+### 🔄 Other Changes
+* ci: report public API changes and pings to #feed-sdk-new-api (#7309) via Facundo Menzella (@facumenzella)
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal from `dd577ee` to `b4e1e7f` (#7358) via dependabot[bot] (@dependabot[bot])
+* Use internalPaywallComponents property in tests (#7346) via Rick (@rickvdl)
+* Bound blob downloads with per-source timeouts (#7185) via Antonio Pallares (@ajpallares)
+* Re-tier HTTP request timeouts around per-host memory (#7179) via Antonio Pallares (@ajpallares)
+* Chore(deps): Bump danger from 9.6.0 to 9.6.1 (#7350) via dependabot[bot] (@dependabot[bot])
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal from `3421c88` to `dd577ee` (#7351) via dependabot[bot] (@dependabot[bot])
+* Add a Maestro flow for the config kill switch tripping mid-session (#7324) via Antonio Pallares (@ajpallares)
+* Fix `fastlane setup_dev` in submodule checkouts and with PATH-installed swiftlint (#7330) via Álvaro Brey (@AlvaroBrey)
+* fix(remote-config): improve logging when remote config is disabled through to killswitch (#7337) via Rick (@rickvdl)
+
+## 5.83.0
+## RevenueCat SDK
+### Remote-config
+#### 🐞 Bugfixes
+* Refresh remote config when syncing attributes and offerings (#7323) via Antonio Pallares (@ajpallares)
+
+## RevenueCatUI SDK
+### ✨ New Features
+* feat: add onURLOpened to paywall listener surfaces (#7320) via Toni Rico (@tonidero)
+### Paywallsv2
+#### ✨ New Features
+* Enable support for multipage paywalls (#7327) via Facundo Menzella (@facumenzella)
+#### 🐞 Bugfixes
+* Send `paywall_id` and `trace_id` on post receipt (#7311) via Cesar de la Vega (@vegaro)
+
+### 🔄 Other Changes
+* fix(remote-config): clear last attempt timestamp for cooldown after successful response (#7328) via Rick (@rickvdl)
+* fix(maestro): tap the relabeled Continue buttons in the workflow flows (#7332) via Antonio Pallares (@ajpallares)
+* chore: align 5.82.0 changelog entry for #7233 with release notes (#7326) via Antonio Pallares (@ajpallares)
+* feat(remote-config): force the config kill-switch via query param in E2E tests (#7317) via Antonio Pallares (@ajpallares)
+* Send `paywall_id`, `workflow_id` and `trace_id` on paywall events (#7322) via Cesar de la Vega (@vegaro)
+* Re-resolve pruned offerings when the config kill switch trips (#7321) via Antonio Pallares (@ajpallares)
+* feat(remote-config): use the server clock for X-RC-Last-Refresh-Time (#7314) via Rick (@rickvdl)
+* test(paywalls): drop the nested background landscape test (#7319) via Facundo Menzella (@facumenzella)
+* refactor: model ForceServerErrorStrategy interception as a single Action enum (#7315) via Antonio Pallares (@ajpallares)
+
+## 5.82.0
+## RevenueCatUI SDK
+### ✨ New Features
+* Add onWebCheckoutOpened to paywall listener surfaces (#7260) via Álvaro Brey (@AlvaroBrey)
+### 🐞 Bugfixes
+* fix(paywalls): stop media backgrounds from swallowing taps (#7297) via Facundo Menzella (@facumenzella)
+### Paywallsv2
+#### 🐞 Bugfixes
+* fix(paywalls): workflow paywalls to the screen edges in landscape (#7310) via Facundo Menzella (@facumenzella)
+### Paywallv2
+#### ✨ New Features
+* feat(paywalls-v2): add haptic feedback on package/tab selection (#7167) via Facundo Menzella (@facumenzella)
+* feat(paywalls-v2): Support Custom components (#7233) via Jacob Rakidzich (@JZDesign)
+
+### 🔄 Other Changes
+* Revert "feat: send workflow attribution on paywall events" (#7313) via Cesar de la Vega (@vegaro)
+* feat(remote-config): send X-RC-Last-Refresh-Time on config requests (#7308) via Rick (@rickvdl)
+* feat: send workflow attribution on paywall events (#7304) via Cesar de la Vega (@vegaro)
+* feat(paywalls): apply hero top-inset treatment to full-width web_view (#7300) via Antonio Pallares (@ajpallares)
+* test(remote-config): cover app restart refreshing and applying updated config (#7254) via Facundo Menzella (@facumenzella)
+* feat(remote-config): health-check-gated API source failover in HTTPClient (#7294) via Toni Rico (@tonidero)
+
+## 5.81.3
+## RevenueCat SDK
+### Storekit 2
+#### 🐞 Bugfixes
+* fix(12mo commitments): use commitmentTotalDisplayPrice for localizedPriceString for 12mo commitment products (#7299) via Will Taylor (@fire-at-will)
+
+### 🔄 Other Changes
+* Build CircleCI trigger payload with jq (#7302) via Antonio Pallares (@ajpallares)
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal from `d392939` to `3421c88` (#7301) via dependabot[bot] (@dependabot[bot])
+* Use mise lockfile and install-mise-tools in CI (#7207) via Álvaro Brey (@AlvaroBrey)
+* refactor: namespace rules engine types under RulesEngine (#7295) via Antonio Pallares (@ajpallares)
+* [AUTOMATIC][Paywalls V2] Updates commit hash of paywall-preview-resources (#7296) via RevenueCat Git Bot (@RCGitBot)
+* feat(remote-config): add health checker and API source failover components (#7293) via Toni Rico (@tonidero)
+* refactor: move rules engine into core SDK as internal (#7292) via Antonio Pallares (@ajpallares)
+* feat(paywalls): support visibility overrides for web_view component (#7291) via Antonio Pallares (@ajpallares)
+* fix(paywalls): arbitrate web_view drag gestures with paywall scroll on iOS (#7283) via Antonio Pallares (@ajpallares)
+* Avoid decoding legacy paywall components for workflows (#7264) via Rick (@rickvdl)
+* Improve fallback paywall error description (#7288) via Antonio Pallares (@ajpallares)
+* Bounce web_view scroll at its content edges on iOS (#7290) via Antonio Pallares (@ajpallares)
+* fix: create Local.xcconfig when missing so TUIST_RC_API_KEY isn't dropped (#7286) via Antonio Pallares (@ajpallares)
+* fix(paywalls): allow web_view content to scroll on iOS (#7282) via Antonio Pallares (@ajpallares)
+* Chore(deps): Bump json from 2.10.2 to 2.19.9 in /Tests/InstallationTests/CocoapodsInstallation (#7285) via dependabot[bot] (@dependabot[bot])
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal from `b52fca5` to `d392939` (#7284) via dependabot[bot] (@dependabot[bot])
+* Harden paywall web view diagnostics and failure handling (#7280) via Antonio Pallares (@ajpallares)
+* Allow media playback without a user gesture in paywall web views (#7279) via Antonio Pallares (@ajpallares)
+
+## 5.81.2
+## RevenueCatUI SDK
+### Paywallsv2
+#### 🐞 Bugfixes
+* Preserve background audio after videos close (#7197) via Cesar de la Vega (@vegaro)
+* Reset bottom sheet content identity when switching sheets (#7216) via Cesar de la Vega (@vegaro)
+
+### 🔄 Other Changes
+* Rename workflow event names to singular (#7099) via Cesar de la Vega (@vegaro)
+* Add `DangerousSettings(autoSyncPurchases:uiPreviewMode:useWorkflows:)` init (#7276) via Cesar de la Vega (@vegaro)
+* Fix xcodeproj remove stale `PaywallWebViewAPI` references (#7277) via Cesar de la Vega (@vegaro)
+* Remove unused draft paywall components (#7271) via Rick (@rickvdl)
+* test: fix RevenueCatUI test compilation on older Xcode versions (#7272) via Cesar de la Vega (@vegaro)
+* Retry `@RCGitBot please test` approval while CircleCI setup is still running (#7268) via Antonio Pallares (@ajpallares)
+* refactor(paywalls): WebViewOrigin value type for origin gating (#7266) via Antonio Pallares (@ajpallares)
+* fix(paywalls): open web_view bridge channel only after init is delivered (#7269) via Antonio Pallares (@ajpallares)
+* feat(paywalls): web_view component view + view model, not yet wired (6/7) (#7232) via Jacob Rakidzich (@JZDesign)
+* Deduplicate workflow font install during prewarming (#7259) via Rick (@rickvdl)
+* feat(paywalls): web_view bridge session with document-reset lifecycle (5/7) (#7231) via Jacob Rakidzich (@JZDesign)
+* Support Xcode 27 in Tuist-generated projects (#7208) via Antonio Pallares (@ajpallares)
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal from `9b928b6` to `b52fca5` (#7263) via dependabot[bot] (@dependabot[bot])
+* Support Carthage from-source builds on Xcode 27 (#7051) via Antonio Pallares (@ajpallares)
+* feat(paywalls): web_view schema component, not yet registered (4/7) (#7230) via Jacob Rakidzich (@JZDesign)
+* feat(paywalls): web_view navigation/origin policy (3/7) (#7229) via Jacob Rakidzich (@JZDesign)
+* feat(paywalls): add web_view wire envelope (2/7) (#7228) via Jacob Rakidzich (@JZDesign)
+* fix(danger): don't crash on renamed production Swift files (#7262) via Antonio Pallares (@ajpallares)
+* test(workflows): cover offline config behavior (default paywall cold, cached workflow warm) (#7250) via Facundo Menzella (@facumenzella)
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal from `9e334ff` to `9b928b6` (#7261) via dependabot[bot] (@dependabot[bot])
+* feat(paywalls): internal web_view JSON value type (#7227) via Jacob Rakidzich (@JZDesign)
+
+## 5.81.1
+## RevenueCat SDK
+### Remote-config
+#### 🐞 Bugfixes
+* fix(remote-config): Cache remote config workflows in-memory to avoid loading flash (#7213) via Rick (@rickvdl)
+
+### 🔄 Other Changes
+* Eagerly prewarm workflow assets without retaining decoded workflows (#7256) via Rick (@rickvdl)
+* fix(remote-config): lazy-decode prefetched workflows (#7246) via Rick (@rickvdl)
+* test(workflows): add Maestro flows for custom variable default + override (#7243) via Facundo Menzella (@facumenzella)
+* fix(paywalls): restore MainActor isolation on exit-offer View helpers (#7253) via Facundo Menzella (@facumenzella)
+* Chore(deps): Bump fastlane-plugin-revenuecat_internal from `dab6765` to `9e334ff` (#7255) via dependabot[bot] (@dependabot[bot])
+* test(workflows): add Maestro flow for Spanish workflow localizations (#7242) via Facundo Menzella (@facumenzella)
+* other(paywalls): gate workflow exit offer by step on the present(offering:) path (#7245) via Facundo Menzella (@facumenzella)
+* Avoid paywall loading state when remote config is disabled through killswitch (#7251) via Rick (@rickvdl)
+* Move initial paywall data seeding into purchase handler (#7239) via Rick (@rickvdl)
+* Fix RemoteConfigManagerTests missing fetchContext on main (#7252) via Antonio Pallares (@ajpallares)
+* fix(remote-config): throttle failed refresh attempts (#7191) via Rick (@rickvdl)
+* refactor(remote-config) reduce offerings memory when using remote-config (and thus workflows) (#7220) via Rick (@rickvdl)
+* Chore: Add default size to Fit sizes (#7226) via Jacob Rakidzich (@JZDesign)
+* feat(remote-config): source API base host from remote-config sources (#7123) via Antonio Pallares (@ajpallares)
+* Deprecate Offering.paywallComponents (#7244) via Antonio Pallares (@ajpallares)
+* other(paywalls): render the default paywall when an offering has no workflow (#7240) via Facundo Menzella (@facumenzella)
+* ci: run the workflow Maestro flows on every PR (#7241) via Facundo Menzella (@facumenzella)
+* test(remote-config): fix integration test conformance to usesRemoteConfigAPISources (#7238) via Antonio Pallares (@ajpallares)
+* feat(remote-config): add internal usesRemoteConfigAPISources dangerous setting (#7236) via Antonio Pallares (@ajpallares)
+
 ## 5.81.0
 ## RevenueCatUI SDK
 ### 🐞 Bugfixes
@@ -3110,6 +4250,10 @@ or if using the modifier:
 The RevenueCat iOS SDK v5 is here!! Version 5.0 of the RevenueCat SDK enables full StoreKit 2 flow on the SDK and the RevenueCat backend by default.
 
 See our [RevenueCat v5 Migration Guide](Sources/DocCDocumentation/DocCDocumentation.docc/V5_API_Migration_guide.md) for all the details.
+
+## 4.44.3
+### 🔄 Other Changes
+* [v4] Add Xcode 27 support (#7356) via Rick (@rickvdl)
 
 ## 4.44.2
 ## RevenueCat SDK

@@ -50,7 +50,11 @@ final class PaywallEventTracker: @unchecked Sendable {
         return PaywallEventTracker(purchases: purchases, eventDispatcher: self.eventDispatcher)
     }
 
-    func trackPaywallImpression(_ eventData: PaywallEvent.Data) {
+    func trackPaywallImpression(
+        _ eventData: PaywallEvent.Data,
+        flowEventNotifier: FlowEventNotifier = .init(),
+        flowEventNames: FlowEvent.PaywallNames? = nil
+    ) {
         let sessionID = eventData.sessionIdentifier
         self.stateLock.withLock {
             self.removeSessionsWhere { $0.hasTrackedClose }
@@ -58,19 +62,21 @@ final class PaywallEventTracker: @unchecked Sendable {
             if let existing = self.sessions[sessionID],
                existing.eventData != nil,
                !existing.hasTrackedClose {
-                _ = self.trackPaywallCloseWhileLocked(sessionID: sessionID)
+                _ = self.trackPaywallCloseWhileLocked(sessionID: sessionID, flowEventNotifier: flowEventNotifier)
             }
 
-            self.sessions[sessionID] = SessionState(eventData: eventData, hasTrackedClose: false)
-            self.track(.impression(.init(), eventData))
+            self.sessions[sessionID] = SessionState(eventData: eventData, flowEventNames: flowEventNames)
+            self.track(.impression(.init(), eventData),
+                       flowEventNotifier: flowEventNotifier,
+                       flowEventNames: flowEventNames)
         }
     }
 
     /// - Returns: whether the event was tracked
     @discardableResult
-    func trackPaywallClose(sessionID: SessionID) -> Bool {
+    func trackPaywallClose(sessionID: SessionID, flowEventNotifier: FlowEventNotifier = .init()) -> Bool {
         return self.stateLock.withLock {
-            return self.trackPaywallCloseWhileLocked(sessionID: sessionID)
+            return self.trackPaywallCloseWhileLocked(sessionID: sessionID, flowEventNotifier: flowEventNotifier)
         }
     }
 
@@ -168,33 +174,55 @@ final class PaywallEventTracker: @unchecked Sendable {
     func trackComponentInteraction(
         _ interactionData: PaywallEvent.ComponentInteractionData,
         sessionID: SessionID
-    ) -> Bool {
+    ) -> PaywallEvent? {
         guard let entry = self.stateLock.withLock({ self.sessions[sessionID] }),
               let data = entry.eventData,
               !entry.hasTrackedClose else {
             Logger.warning(Strings.attempted_to_track_event_with_missing_data)
-            return false
+            return nil
         }
 
-        self.track(.componentInteraction(.init(), data, interactionData))
-        return true
+        let event: PaywallEvent = .componentInteraction(.init(), data, interactionData)
+        self.track(event)
+        return event
     }
 
-    func track(_ event: PaywallEvent) {
+    func track(
+        _ event: PaywallEvent,
+        flowEventNotifier: FlowEventNotifier = .init(),
+        flowEventNames: FlowEvent.PaywallNames? = nil
+    ) {
         self.eventDispatcher { [purchases = self.purchases] in
             await purchases.track(paywallEvent: event)
         }
+        Self.notify(flowEventNotifier) { FlowEvent(event, names: flowEventNames) }
     }
 
-    func track(_ event: WorkflowEvent) {
+    func track(_ event: WorkflowEvent, flowEventNotifier: FlowEventNotifier = .init()) {
         self.eventDispatcher { [purchases = self.purchases] in
             await purchases.track(workflowEvent: event)
         }
+        Self.notify(flowEventNotifier) { FlowEvent(event) }
     }
 
-    func componentInteractionLogger(sessionID: SessionID) -> ComponentInteractionLogger {
+    private static func notify(_ notifier: FlowEventNotifier, _ makeEvent: () -> FlowEvent?) {
+        guard notifier.handler != nil,
+              let event = makeEvent() else { return }
+        notifier(event)
+    }
+
+    func componentInteractionLogger(
+        sessionID: SessionID,
+        onInteraction: PaywallInteractionNotifier = .init()
+    ) -> ComponentInteractionLogger {
         return .init { [weak self] interactionData in
-            return self?.trackComponentInteraction(interactionData, sessionID: sessionID) ?? false
+            guard let event = self?.trackComponentInteraction(interactionData, sessionID: sessionID) else {
+                return false
+            }
+            if onInteraction.handler != nil {
+                onInteraction(PaywallInteractionEvent(event))
+            }
+            return true
         }
     }
 
@@ -202,7 +230,7 @@ final class PaywallEventTracker: @unchecked Sendable {
         self.sessions = self.sessions.filter { !shouldRemove($0.value) }
     }
 
-    private func trackPaywallCloseWhileLocked(sessionID: SessionID) -> Bool {
+    private func trackPaywallCloseWhileLocked(sessionID: SessionID, flowEventNotifier: FlowEventNotifier) -> Bool {
         guard var entry = self.sessions[sessionID],
               let data = entry.eventData,
               !entry.hasTrackedClose else {
@@ -214,7 +242,9 @@ final class PaywallEventTracker: @unchecked Sendable {
             return false
         }
 
-        self.track(.close(.init(), data))
+        self.track(.close(.init(), data),
+                   flowEventNotifier: flowEventNotifier,
+                   flowEventNames: entry.flowEventNames)
         entry.hasTrackedClose = true
         self.sessions[sessionID] = entry
         return true
@@ -222,6 +252,7 @@ final class PaywallEventTracker: @unchecked Sendable {
 
     private struct SessionState {
         var eventData: PaywallEvent.Data?
+        let flowEventNames: FlowEvent.PaywallNames?
         var hasTrackedClose: Bool = false
     }
 

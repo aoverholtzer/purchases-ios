@@ -32,6 +32,9 @@ struct PackageComponentView: View {
     @Environment(\.screenCondition)
     private var screenCondition
 
+    @Environment(\.paywallWindowSize)
+    private var paywallWindowSize
+
     @Environment(\.customPaywallVariables)
     private var customVariables
 
@@ -52,39 +55,88 @@ struct PackageComponentView: View {
     }
 
     var body: some View {
+        let packageViewState = self.packageViewState
+        let isEligibleForIntroOffer = self.introOfferEligibilityContext.isEligible(
+            package: self.viewModel.package
+        )
+        let isEligibleForPromoOffer = self.paywallPromoOfferCache.isMostLikelyEligible(
+            for: self.viewModel.package
+        )
+
         if let package = self.viewModel.package,
            viewModel.visible(
                state: packageViewState,
                condition: screenCondition,
-               isEligibleForIntroOffer: introOfferEligibilityContext.isEligible(
-                   package: package
-               ),
-               isEligibleForPromoOffer: paywallPromoOfferCache.isMostLikelyEligible(
-                   for: package
-               ),
+               isEligibleForIntroOffer: isEligibleForIntroOffer,
+               isEligibleForPromoOffer: isEligibleForPromoOffer,
                selectedPackageId: selectedPackageId,
-               customVariables: customVariables
+               customVariables: customVariables,
+               windowSize: paywallWindowSize
            ) {
             StackComponentView(
                 viewModel: self.viewModel.stackViewModel,
                 onDismiss: self.onDismiss
             )
+            .redactedWhileOfferEligibilityLoads(
+                self.viewModel,
+                isEligibleForIntroOffer: isEligibleForIntroOffer,
+                isEligibleForPromoOffer: isEligibleForPromoOffer
+            ) { intro, promo in
+                self.viewModel.visible(
+                    state: packageViewState,
+                    condition: self.screenCondition,
+                    isEligibleForIntroOffer: intro,
+                    isEligibleForPromoOffer: promo,
+                    selectedPackageId: self.selectedPackageId,
+                    customVariables: self.customVariables,
+                    windowSize: self.paywallWindowSize
+                )
+            }
             .environment(\.componentViewState, packageViewState)
-            // Overrides the existing PackageContext
-            .environmentObject(PackageContext(
-                // This is needed so text component children use this
-                // package and not selected package for processing variables
+            .modifier(PackageContentContextModifier(
                 package: package,
-                // However, reusing the same package variable context from parent
-                variableContext: packageContext.variableContext)
-            )
+                variableContext: self.packageContext.variableContext
+            ))
             .packageSelectorIfNeeded(
                 packageContext: self.packageContext,
                 package: package,
                 componentName: self.viewModel.componentName,
-                hasPurchaseButton: self.viewModel.hasPurchaseButton
+                hasPurchaseButton: self.viewModel.hasPurchaseButton,
+                hapticFeedbackEnabled: self.viewModel.hapticFeedbackEnabled
             )
         }
+    }
+
+}
+
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+private struct PackageContentContextModifier: ViewModifier {
+
+    @StateObject
+    private var packageContext: PackageContext
+
+    let package: Package
+    let variableContext: PackageContext.VariableContext
+
+    init(package: Package, variableContext: PackageContext.VariableContext) {
+        self.package = package
+        self.variableContext = variableContext
+        self._packageContext = StateObject(wrappedValue: PackageContext(
+            package: package,
+            variableContext: variableContext
+        ))
+    }
+
+    func body(content: Content) -> some View {
+        // Text descendants use this row's package while sharing the parent's pricing variables.
+        content
+            .environmentObject(self.packageContext)
+            .onChangeOf(self.package) { package in
+                self.packageContext.package = package
+            }
+            .onChangeOf(self.variableContext) { variableContext in
+                self.packageContext.variableContext = variableContext
+            }
     }
 
 }
@@ -96,30 +148,39 @@ private extension View {
         packageContext: PackageContext,
         package: Package,
         componentName: String?,
-        hasPurchaseButton: Bool
+        hasPurchaseButton: Bool,
+        hapticFeedbackEnabled: Bool
     ) -> some View {
         modifier(PackageSelectorIfNeeded(
             packageContext: packageContext,
             package: package,
             componentName: componentName,
-            hasPurchaseButton: hasPurchaseButton
+            hasPurchaseButton: hasPurchaseButton,
+            hapticFeedbackEnabled: hapticFeedbackEnabled
         ))
     }
 
 }
 
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
-private struct PackageSelectorIfNeeded: ViewModifier {
+struct PackageSelectorIfNeeded: ViewModifier {
 
     @Environment(\.componentInteractionLogger)
     private var componentInteractionLogger
     @Environment(\.planSelectionDefaultPackage)
     private var planSelectionDefaultPackage
+    @Environment(\.selectionHapticFeedback)
+    private var hapticFeedback
 
     let packageContext: PackageContext
     let package: Package
     let componentName: String?
     let hasPurchaseButton: Bool
+    let hapticFeedbackEnabled: Bool
+
+    private var isSelected: Bool {
+        return self.packageContext.package?.identifier == self.package.identifier
+    }
 
     func body(content: Content) -> some View {
         if hasPurchaseButton {
@@ -140,6 +201,13 @@ private struct PackageSelectorIfNeeded: ViewModifier {
                         )
                     )
                 }
+                if Self.shouldTriggerHapticFeedback(
+                    origin: origin,
+                    destination: self.package,
+                    hapticFeedbackEnabled: self.hapticFeedbackEnabled
+                ) {
+                    self.hapticFeedback()
+                }
                 self.packageContext.update(
                     package: self.package,
                     variableContext: self.packageContext.variableContext
@@ -147,7 +215,21 @@ private struct PackageSelectorIfNeeded: ViewModifier {
             } label: {
                 content
             }
+            .accessibilityAddTraits(self.isSelected ? .isSelected : [])
+            .onAppear {
+                if hapticFeedbackEnabled {
+                    self.hapticFeedback.prepare()
+                }
+            }
         }
+    }
+
+    static func shouldTriggerHapticFeedback(
+        origin: Package?,
+        destination: Package,
+        hapticFeedbackEnabled: Bool
+    ) -> Bool {
+        return hapticFeedbackEnabled && origin?.identifier != destination.identifier
     }
 }
 

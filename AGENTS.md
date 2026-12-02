@@ -2,6 +2,8 @@
 
 This file provides guidance to AI coding agents when working with code in this repository.
 
+**Before changing or reviewing Swift code, read [Contributing/SwiftStyleGuide.swift](Contributing/SwiftStyleGuide.swift).** Check new or modified code against its guidelines. During reviews, report actionable violations alongside correctness and API compatibility issues, even when builds and tests pass.
+
 ## Project Overview
 
 RevenueCat's official iOS SDK for in-app purchases and subscriptions. Supports iOS, macOS, tvOS, watchOS, and visionOS.
@@ -33,6 +35,12 @@ When implementing features or debugging, check these repos for reference and pat
 **Do NOT add new `public enum` types to the SDK's consumer-facing surface.** Adding a case to an existing `public enum` is a **source-breaking change** — any consumer with an exhaustive `switch` will fail to compile. Use structs with static constants or other patterns instead when exposing new option sets or categories. Enums marked `@_spi(Internal)` (on the same line as the declaration) are exempt because they are not part of the SDK's consumer-facing surface.
 
 This policy is enforced by the `no_new_public_enums` SwiftLint custom rule defined in `.swiftlint.yml`. Pre-existing public enums are grandfathered in `swiftlint-baseline.json`.
+
+**Do NOT add new `public init`s to the SDK's consumer-facing surface.** Public initializers are part of the binary API and cannot change without breaking consumers. Keep initializers `internal` or `private`, or mark them `@_spi(Internal)` (on the same line or the line above) when hybrid SDKs need them. Initializers required by `Decodable`, `RawRepresentable` and `NSCoding` are exempt. The rule cannot see an enclosing `@_spi(Internal)` extension, so inits inside one still need `@_spi(Internal)` on the init itself.
+
+This policy is enforced by the `no_new_public_inits` SwiftLint custom rule defined in `.swiftlint.yml`. Pre-existing public initializers are grandfathered in `swiftlint-baseline.json`.
+
+Baseline entries are matched by line text, so moving code around does not invalidate them. To accept an intentional new violation, regenerate the baseline with `swiftlint lint --write-baseline swiftlint-baseline.json` and commit it. Custom rules have fixtures in `Tests/SwiftLintCustomRules/Fixtures`; when changing a rule, extend its fixture and run `ruby Tests/SwiftLintCustomRules/swiftlint_custom_rules_test.rb`.
 
 The `Tests/APITesters/` targets run in CI to catch unintended API changes. The `api/*.swiftinterface` files track the public API surface. **If API tests fail, you've likely broken the public API.**
 
@@ -79,6 +87,11 @@ This is a multi-target Swift project supporting iOS, macOS, tvOS, watchOS, and v
 
 Key top-level directories: `Sources/`, `RevenueCatUI/`, `Tests/`, `Examples/`, `Projects/`, `api/`, `fastlane/`, `Tuist/`, `Contributing/`, `scripts/`. Explore the filesystem directly for current subdirectory layout.
 
+### Example apps
+
+- `Examples/SampleCat/` is the reference for app integration code (offerings, paywalls, checkpoints, Customer Center). The dashboard download writes over its `Constants.swift`, so keep other values out of that file.
+- PaywallsTester, AutomatedSDKTestsApp, and `Tests/` are test tools with debug seams. Do not copy them into app code.
+
 ### Key Architectural Patterns
 
 #### Core Purchases Module
@@ -92,6 +105,18 @@ Key top-level directories: `Sources/`, `RevenueCatUI/`, `Tests/`, `Examples/`, `
 - **SwiftUI-based**: Modern declarative UI
 - **MVVM Pattern**: ViewModels with SwiftUI views
 - **Main Components**: `PaywallView`, `CustomerCenterView`
+
+#### SwiftUI update performance
+
+When changing or reviewing RevenueCatUI, distinguish a `body` update from layout or pixel rendering. An extra `body` call is a performance concern when it causes measurable work or a user-visible hitch; don't optimize update counts alone.
+
+- Keep changing state and its readers as close as practical to the view that uses it. Own a view-created reference model with `@StateObject`; use `@ObservedObject` for a model owned elsewhere. Pass a child only the values it needs instead of making it observe a broad model.
+- Publish only values that can change and affect the UI. Check for an actual value change before writing or calling `objectWillChange.send()`. Avoid expensive formatting, filtering, or object creation in `body`.
+- Treat `@EnvironmentObject` and custom environment snapshots as shared dependencies. In Paywalls V2, `PaywallStateStore` republishes a whole state dictionary into the environment; measure fan-out before adding more readers or changing its update path.
+- Preserve stable, unique identity for dynamic views. Avoid computed IDs, position-based IDs for reorderable items, and branches that replace a view when only a modifier value changes. Keep `List` / `ForEach` row construction predictable; don't put filtering or `AnyView` inside a large list's row builder without measuring the cost.
+- Use `.equatable()` only for a measured, value-driven view whose equality covers every input that affects its output. It is not a general redraw switch.
+- For code that runs on iOS 15, use `ObservableObject` and the existing SwiftUI property wrappers. `@Observable` requires iOS 17; use it only with an availability-gated path and an older-OS fallback.
+- For performance changes, reproduce the interaction, profile a Release build, and compare the same workload before and after. Use `_printChanges()` only for temporary debugging; remove it before shipping. Validate behavior on the oldest supported OS. The existing `PerformanceTests` cover memory, not SwiftUI view-update counts.
 
 ### Thread Safety
 
@@ -114,6 +139,48 @@ When logging to the debug console, follow the pattern with the strings in Revenu
 ## Testing
 
 Tests use **XCTest**, **Nimble**, **swift-snapshot-testing**, and **OHHTTPStubs**. Test targets live under `Tests/` — explore subdirectories directly for the current layout.
+
+Choose the test that can reproduce the change. Use unit tests for SDK logic, PaywallFixtures for offline interaction tests, Emerge snapshots for appearance, and Maestro for complete app flows. Use PerformanceTests for peak memory and the workflow CPU runner for presentation or navigation costs. See the [iOS test guide](Contributing/TESTING.md) for test locations, local commands, and PR checks.
+
+### Performance tests
+
+- Add memory benchmarks in `Tests/PerformanceTests/`. Keep setup outside the measurement interval.
+- Use fixed fixtures. Verify that each iteration completes the expected work.
+- Set the tolerance in each test. Keep the measured baseline in `Baselines.json`.
+- Verify that a known memory regression fails before you use a benchmark as evidence.
+- Keep the Xcode version, simulator, and workload consistent with the baseline.
+- Never record a new baseline automatically after a failure.
+
+The `performance-tests` CI job runs on each PR branch push. It uses Xcode 27.0.0, an iPhone 17 simulator with iOS 27.0, and Release configuration. It does not need an API key.
+
+The workflow fixture is the published revision 24 of `[performance-benchmark-1]` (`wff675a07c6c8b4540`) in [project 6627e5bc](https://app.revenuecat.com/projects/6627e5bc/paywalls). It contains seven screens and its UI configuration. The benchmark loads `Tests/PerformanceTests/Fixtures/performance-benchmark-1-revision-24.json` without duplicate workflows or screens.
+
+Export an approved published revision with:
+
+```sh
+mafdet workflow content --project-id 6627e5bc --workflow-id wff675a07c6c8b4540 \
+  --output /tmp/performance-benchmark-1.json
+```
+
+Keep the export unchanged. Include the revision in its filename. Review the fixture and record a new baseline after an intentional workload change.
+
+For a local comparison:
+
+```sh
+xcodebuild test -workspace RevenueCat-Tuist.xcworkspace -scheme PerformanceTests \
+  -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.0' \
+  -parallel-testing-enabled NO ENABLE_TESTABILITY=YES CODE_SIGNING_ALLOWED=NO
+```
+
+To update the baseline on a PR, comment `@RCGitBot please test record-performance`. The job records the measurements and pushes only `Baselines.json` to the PR branch. It stops if the branch changed during the run. Review the baseline diff before you merge.
+
+To record a candidate baseline, start a CircleCI pipeline with `action=record_performance_baselines`. Download the `Baselines.json` artifact. Review its measurements and workload hash before you update the checked-in file. The job does not commit the file.
+
+For local record mode, prefix the command with `TEST_RUNNER_RECORD_PERFORMANCE_BASELINES=1`. Use the same test selection for record and comparison runs. CI runs the full `PerformanceTests` target. Disable record mode before you compare results.
+
+### Workflow trace fixture
+
+The `default_workflows` fixture in `AutomatedSDKTestsApp` measures workflow CPU use. See the [workflow benchmark guide](Contributing/TESTING.md#workflow-cpu-benchmark) for local commands, CI results, and baseline updates.
 
 ## Development Workflow
 
@@ -157,7 +224,7 @@ The project uses **Tuist** for managing the Xcode workspace. See **`Contributing
 
 Example combining multiple variables:
 ```bash
-TUIST_RC_API_KEY=appl_xxxxx TUIST_SWIFT_CONDITIONS="ENABLE_REMOTE_CONFIG" tuist generate PaywallsTester
+TUIST_RC_API_KEY=appl_xxxxx TUIST_SWIFT_CONDITIONS="MY_FEATURE_FLAG" tuist generate PaywallsTester
 ```
 
 ### Target Specifications
@@ -179,7 +246,7 @@ For snapshot testing, sample applications, pre-commit hooks, and release process
 - `Local.xcconfig` - Local development configuration (not committed)
 - `CI.xcconfig` - CI-specific configuration
 - `api/*.swiftinterface` - Public API surface tracking
-- `swiftlint-baseline.json` - Pre-existing SwiftLint violations grandfathered by the linter (notably for `no_new_public_enums`)
+- `swiftlint-baseline.json` - Pre-existing SwiftLint violations grandfathered by the linter (notably for `no_new_public_enums` and `no_new_public_inits`)
 
 ## Pull Requests
 
@@ -240,3 +307,7 @@ When reviewing a pull request:
 - **Check Android SDK** when unsure about cross-platform implementation details — new features should follow existing patterns across SDKs
 - **Never commit Claude-related files** — do not stage or commit `.claude/` directory, `settings.local.json`, or any AI tool configuration files
 - **Never commit API keys or secrets** — do not stage or commit API keys, tokens, credentials, or any sensitive data
+- **Remove dead code in your PR** — delete unused parameters, unreachable branches, and leftover scaffolding before requesting review
+- **Don't widen access control for tests** — don't add `internal`/`public` accessors solely for test access; inject dependencies via protocols or test at the appropriate layer
+- **Extract shared helpers** — before duplicating logic, check for existing utilities (e.g., `AvailabilityChecks` for OS-specific test skips); factor common code into helpers
+- **Prefer structs for data holders** — use structs instead of classes for value-like types unless Obj-C compatibility is required

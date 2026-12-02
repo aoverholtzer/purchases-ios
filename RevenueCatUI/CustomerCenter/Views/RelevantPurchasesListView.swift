@@ -55,7 +55,8 @@ struct RelevantPurchasesListView: View {
             screen: screen,
             actionWrapper: actionWrapper,
             shouldShowSeeAllPurchases: shouldShowSeeAllPurchases,
-            purchasesProvider: purchasesProvider
+            purchasesProvider: purchasesProvider,
+            localization: customerInfoViewModel.configuration?.localization ?? .default
         )
 
         self.init(
@@ -75,6 +76,12 @@ struct RelevantPurchasesListView: View {
 
     var body: some View {
         content
+            .modifier(CustomerCenterPreviewActionsModifier(actions: viewModel.previewActions))
+            .onAppear { self.viewModel.startPublishingPreviewDiagnostics() }
+            .onDisappear { self.viewModel.stopPublishingPreviewDiagnostics() }
+            .onReceive(customerInfoViewModel.$customerInfo) { _ in
+                viewModel.updateSelectedPurchase(using: customerInfoViewModel)
+            }
             .applyIf(self.viewModel.screen.type == .management, apply: {
                 $0.navigationTitle(self.viewModel.screen.title)
                     .navigationBarTitleDisplayMode(.inline)

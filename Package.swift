@@ -99,15 +99,19 @@ let package = Package(
                 path: "Sources",
                 exclude: ["Info.plist", "LocalReceiptParsing/ReceiptParser-only-files"],
                 resources: [
-                    .copy("../Sources/PrivacyInfo.xcprivacy")
+                    .copy("../Sources/PrivacyInfo.xcprivacy"),
+                    .copy("Resources/checkpoints")
                 ],
                 swiftSettings: [visionOSSetting] + ciCompilerFlags + additionalCompilerFlags),
         .target(name: "RevenueCat_CustomEntitlementComputation",
                 path: "CustomEntitlementComputation",
-                exclude: ["Info.plist", "LocalReceiptParsing/ReceiptParser-only-files"],
-                resources: [
-                    .copy("PrivacyInfo.xcprivacy")
+                exclude: [
+                    "Info.plist",
+                    "LocalReceiptParsing/ReceiptParser-only-files",
+                    "Checkpoints/CheckpointRuleDeliveryStore.swift",
+                    "Resources/checkpoints"
                 ],
+                resources: [.copy("PrivacyInfo.xcprivacy")],
                 swiftSettings: [
                     .define("ENABLE_CUSTOM_ENTITLEMENT_COMPUTATION"),
                     visionOSSetting
@@ -127,7 +131,6 @@ let package = Package(
                 path: "RevenueCatUI",
                 resources: [
                     // Note: these have to match the values in RevenueCatUI.podspec
-                    .copy("Resources/background.jpg"),
                     .process("Resources/icons.xcassets"),
                     .process("Resources/Media.xcassets")
                 ],
@@ -144,12 +147,17 @@ let package = Package(
                         .copy("Resources/background.heic"),
                         .copy("PaywallsV2/__PreviewResources__")
                     ]),
-        .target(name: "RulesEngineInternal",
-                path: "RulesEngineInternal",
-                swiftSettings: ciCompilerFlags + additionalCompilerFlags),
-        .testTarget(name: "RulesEngineInternalTests",
-                    dependencies: ["RulesEngineInternal"],
-                    path: "Tests/RulesEngineInternalTests",
-                    exclude: ["PredicateFixtures"])
+        // Isolated from RevenueCatUITests so a Swift reference to PurchasesUIService
+        // cannot keep the ObjC class alive. Run via the RevenueCatUI-Stripped scheme.
+        .testTarget(
+            name: "PurchasesUIServiceIntegrationTests",
+            dependencies: [
+                "RevenueCat",
+                "RevenueCatUI"
+            ],
+            linkerSettings: [
+                .unsafeFlags(["-dead_strip"], .when(configuration: .release))
+            ]
+        )
     ]
 )

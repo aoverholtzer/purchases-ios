@@ -28,8 +28,10 @@ enum BackendErrorStrings {
     case unsupported_reward_verification_reward_type(type: String)
     case malformed_reward_verification_reward_payload(type: String)
     case unexpected_reward_verification_reward_value
+    case malformed_reward_verification_customer_info(error: Error)
     case unknown_workflow_trigger_type(type: String)
     case unknown_workflow_trigger_action_type(type: String)
+    case malformed_workflow_trigger_action(type: String)
     case duplicate_offering_id_in_workflows(offeringId: String)
     case unknown_remote_config_topic(key: String)
 
@@ -57,10 +59,15 @@ extension BackendErrorStrings: LogMessage {
             return "Received malformed reward verification reward payload for type: \(type)"
         case .unexpected_reward_verification_reward_value:
             return "Received unexpected reward verification reward value: expected a JSON object"
+        case let .malformed_reward_verification_customer_info(error):
+            return "Ignoring malformed customer info in reward verification response, " +
+                "local CustomerInfo may be stale until the next fetch: \(error)"
         case let .unknown_workflow_trigger_type(type):
             return "Received unknown workflow trigger type: \(type)"
         case let .unknown_workflow_trigger_action_type(type):
             return "Received unknown workflow trigger action type: \(type)"
+        case let .malformed_workflow_trigger_action(type):
+            return "Received malformed workflow trigger action payload for type: \(type)"
         case let .duplicate_offering_id_in_workflows(offeringId):
             return "Duplicate offeringId in workflows response: \(offeringId)"
         case let .unknown_remote_config_topic(key):

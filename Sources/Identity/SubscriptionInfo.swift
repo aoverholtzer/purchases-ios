@@ -36,7 +36,7 @@ import Foundation
     /// Whether or not the purchase was made in sandbox mode.
     @objc public let isSandbox: Bool
 
-    /// Date when RevenueCat detected that auto-renewal was turned off for this subsription.
+    /// Date when RevenueCat detected that auto-renewal was turned off for this subscription.
     /// Note the subscription may still be active, check the ``expiresDate`` attribute.
     @objc public let unsubscribeDetectedAt: Date?
 
@@ -56,6 +56,8 @@ import Foundation
     /// How the Customer received access to this subscription:
     /// - ``PurchaseOwnershipType/purchased``: The customer bought the subscription.
     /// - ``PurchaseOwnershipType/familyShared``: The Customer has access to the product via their family.
+    /// - ``PurchaseOwnershipType/assigned``: The Customer has been assigned access to this product
+    /// through an organization.
     @objc public let ownershipType: PurchaseOwnershipType
 
     /// Type of the current subscription period:
@@ -104,6 +106,7 @@ import Foundation
          storeTransactionId: String?,
          autoResumeDate: Date?,
          requestDate: Date,
+         dateProvider: DateProvider,
          price: ProductPaidPrice?,
          managementURL: URL?,
          displayName: String?,
@@ -122,7 +125,10 @@ import Foundation
         self.periodType = periodType
         self.refundedAt = refundedAt
         self.storeTransactionId = storeTransactionId
-        self.isActive = CustomerInfo.isDateActive(expirationDate: expiresDate, for: requestDate)
+        self.isActive = CustomerInfo.isDateActive(expirationDate: expiresDate,
+                                                  for: requestDate,
+                                                  store: store,
+                                                  dateProvider: dateProvider)
         self.willRenew = EntitlementInfo.willRenewWithExpirationDate(expirationDate: expiresDate,
                                                                      store: store,
                                                                      unsubscribeDetectedAt: unsubscribeDetectedAt,

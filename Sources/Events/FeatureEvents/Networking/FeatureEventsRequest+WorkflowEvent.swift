@@ -25,6 +25,7 @@ extension FeatureEventsRequest {
         let eventName: String
         let timestampMs: UInt64
         let appUserID: String
+        let appSessionID: String?
         let context: Context
         let properties: Properties
 
@@ -44,7 +45,8 @@ extension FeatureEventsRequest {
             let isLastStep: Bool?
             let experimentId: String?
             let experimentVariant: String?
-            let isLastVariantStep: Bool?
+            let workflowBlobRef: String?
+            let fallbackOriginalStepId: String?
         }
         // swiftlint:enable nesting
 
@@ -74,6 +76,7 @@ extension FeatureEventsRequest.WorkflowEvent {
                 eventName: wire.eventName,
                 timestampMs: event.creationData.date.millisecondsSince1970,
                 appUserID: storedEvent.userID,
+                appSessionID: storedEvent.appSessionID?.uuidString,
                 context: Context(locale: event.data.localeIdentifier),
                 properties: Properties(
                     workflowId: event.data.workflowId,
@@ -84,9 +87,10 @@ extension FeatureEventsRequest.WorkflowEvent {
                     entryReason: wire.entryReason,
                     isFirstStep: event.data.isFirstStep,
                     isLastStep: event.data.isLastStep,
-                    experimentId: event.data.experimentId,
-                    experimentVariant: event.data.experimentVariant,
-                    isLastVariantStep: event.data.isLastVariantStep
+                    experimentId: event.data.experiment?.experimentId,
+                    experimentVariant: event.data.experiment?.experimentVariant,
+                    workflowBlobRef: event.data.workflowBlobRef,
+                    fallbackOriginalStepId: event.data.fallbackOriginalStepId
                 )
             )
         } catch {
@@ -128,9 +132,9 @@ extension FeatureEventsRequest.WorkflowEvent {
 
     private static let schemaVersion = 1
     private static let typeValue = "workflows"
-    private static let stepStartedEventName = "workflows_step_started"
-    private static let stepCompletedEventName = "workflows_step_completed"
-    private static let closeEventName = "workflows_close"
+    private static let stepStartedEventName = "workflow_step_started"
+    private static let stepCompletedEventName = "workflow_step_completed"
+    private static let closeEventName = "workflow_close"
 
 }
 
@@ -146,6 +150,7 @@ extension FeatureEventsRequest.WorkflowEvent: Encodable {
         case eventName = "event_name"
         case timestampMs = "timestamp_ms"
         case appUserID = "app_user_id"
+        case appSessionID = "app_session_id"
         case context
         case properties
 
@@ -180,7 +185,8 @@ extension FeatureEventsRequest.WorkflowEvent.Properties: Encodable {
         try container.encodeIfPresent(isLastStep, forKey: .isLastStep)
         try container.encodeIfPresent(experimentId, forKey: .experimentId)
         try container.encodeIfPresent(experimentVariant, forKey: .experimentVariant)
-        try container.encodeIfPresent(isLastVariantStep, forKey: .isLastVariantStep)
+        try container.encodeIfPresent(workflowBlobRef, forKey: .workflowBlobRef)
+        try container.encodeIfPresent(fallbackOriginalStepId, forKey: .fallbackOriginalStepId)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -195,7 +201,8 @@ extension FeatureEventsRequest.WorkflowEvent.Properties: Encodable {
         case isLastStep = "is_last_step"
         case experimentId = "experiment_id"
         case experimentVariant = "experiment_variant"
-        case isLastVariantStep = "is_last_variant_step"
+        case workflowBlobRef = "blob_ref"
+        case fallbackOriginalStepId = "fallback_original_step_id"
 
     }
 

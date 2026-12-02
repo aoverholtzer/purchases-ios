@@ -1,7 +1,7 @@
 import Nimble
 import XCTest
 
-@testable import RevenueCat
+@_spi(Internal) @testable import RevenueCat
 
 #if os(watchOS)
 import WatchKit
@@ -19,6 +19,7 @@ class SystemInfoTests: TestCase {
         let systemInfo = SystemInfo(platformInfo: platformInfo,
                                     finishTransactions: false,
                                     apiKey: "api_key",
+                                    deviceIdentifierCollectionMode: .automatic,
                                     preferredLocalesProvider: .mock())
         expect(systemInfo.platformFlavor) == flavor
     }
@@ -29,6 +30,7 @@ class SystemInfoTests: TestCase {
         let systemInfo = SystemInfo(platformInfo: platformInfo,
                                     finishTransactions: false,
                                     apiKey: "api_key",
+                                    deviceIdentifierCollectionMode: .automatic,
                                     preferredLocalesProvider: .mock())
         expect(systemInfo.platformFlavorVersion) == flavorVersion
     }
@@ -36,7 +38,7 @@ class SystemInfoTests: TestCase {
     func testInstallationMethodIsNotEmpty() {
         let method = SystemInfo.installationMethod
         expect(method).toNot(beEmpty())
-        expect(["spm", "cocoapods", "xcframework", "unknown"]).to(contain(method))
+        expect(["spm", "cocoapods", "carthage_source", "xcframework", "unknown"]).to(contain(method))
     }
 
     func testFinishTransactions() {
@@ -44,6 +46,7 @@ class SystemInfoTests: TestCase {
         var systemInfo = SystemInfo(platformInfo: nil,
                                     finishTransactions: finishTransactions,
                                     apiKey: "api_key",
+                                    deviceIdentifierCollectionMode: .automatic,
                                     preferredLocalesProvider: .mock())
         expect(systemInfo.finishTransactions) == finishTransactions
         expect(systemInfo.observerMode) == !finishTransactions
@@ -53,6 +56,7 @@ class SystemInfoTests: TestCase {
         systemInfo = SystemInfo(platformInfo: nil,
                                 finishTransactions: finishTransactions,
                                 apiKey: "api_key",
+                                deviceIdentifierCollectionMode: .automatic,
                                 preferredLocalesProvider: .mock())
         expect(systemInfo.finishTransactions) == finishTransactions
         expect(systemInfo.observerMode) == !finishTransactions
@@ -70,6 +74,39 @@ class SystemInfoTests: TestCase {
 
         expect(SystemInfo.withReceiptResult(.sandboxReceipt, sandboxDetector).isSandbox) == false
         expect(SystemInfo.withReceiptResult(.appStoreReceipt, sandboxDetector).isSandbox) == false
+    }
+
+    func testIsSandboxIsComputedOnlyOnceWhenAccessedConcurrently() {
+        let sandboxDetector = SynchronizingSandboxEnvironmentDetector()
+        let systemInfo = SystemInfo(
+            platformInfo: nil,
+            finishTransactions: false,
+            sandboxEnvironmentDetector: sandboxDetector,
+            apiKey: "api_key",
+            deviceIdentifierCollectionMode: .automatic,
+            preferredLocalesProvider: .mock()
+        )
+        let workersReady = DispatchSemaphore(value: 0)
+        let startWorkers = DispatchSemaphore(value: 0)
+        let workersFinished = DispatchGroup()
+
+        for _ in 0..<2 {
+            workersFinished.enter()
+            DispatchQueue.global().async {
+                workersReady.signal()
+                startWorkers.wait()
+                _ = systemInfo.isSandbox
+                workersFinished.leave()
+            }
+        }
+
+        workersReady.wait()
+        workersReady.wait()
+        startWorkers.signal()
+        startWorkers.signal()
+        workersFinished.wait()
+
+        expect(sandboxDetector.callCount) == 1
     }
 
     func testIsAppleSubscriptionURLWithAnotherURL() {
@@ -96,6 +133,7 @@ class SystemInfoTests: TestCase {
         let info = SystemInfo(platformInfo: nil,
                               finishTransactions: false,
                               apiKey: "api_key",
+                              deviceIdentifierCollectionMode: .automatic,
                               preferredLocalesProvider: localesProvider)
         expect(info.preferredLocales).to(equal(["es_ES", "fr_FR", "de_DE", "en_US"]))
     }
@@ -106,8 +144,91 @@ class SystemInfoTests: TestCase {
         let info = SystemInfo(platformInfo: nil,
                               finishTransactions: false,
                               apiKey: "api_key",
+                              deviceIdentifierCollectionMode: .automatic,
                               preferredLocalesProvider: localesProvider)
         expect(info.preferredLocales).to(equal(["fr_FR", "de_DE", "en_US"]))
+    }
+
+    func testPreferredLocalesPrioritizesAppLanguageOverDeviceLanguage() {
+        let provider: PreferredLocalesProvider = .mock(bundlePreferredLocale: "en",
+                                                       locales: ["zh-Hans", "fr_FR"])
+        provider.setPreferApplicationLocale(true)
+
+        expect(provider.preferredLocales) == ["en", "zh-Hans", "fr_FR"]
+    }
+
+    func testPreferredLocalesOverrideTakesPrecedenceOverAppLanguage() {
+        let provider: PreferredLocalesProvider = .mock(preferredLocaleOverride: "es_ES",
+                                                       bundlePreferredLocale: "en",
+                                                       locales: ["zh-Hans", "fr_FR"])
+        provider.setPreferApplicationLocale(true)
+
+        expect(provider.preferredLocales) == ["es_ES", "en", "zh-Hans", "fr_FR"]
+
+        provider.overridePreferredLocale(nil)
+
+        expect(provider.preferredLocales) == ["en", "zh-Hans", "fr_FR"]
+    }
+
+    func testPreferredLocalesIgnoresAppLanguageByDefault() {
+        let provider: PreferredLocalesProvider = .mock(bundlePreferredLocale: "en", locales: ["zh-Hans"])
+
+        expect(provider.preferredLocales) == ["zh-Hans"]
+    }
+
+    func testDisablingAppLanguagePreservesExplicitOverride() {
+        let provider: PreferredLocalesProvider = .mock(preferredLocaleOverride: "es_ES",
+                                                       bundlePreferredLocale: "en",
+                                                       locales: ["zh-Hans"])
+        provider.setPreferApplicationLocale(true)
+        provider.setPreferApplicationLocale(false)
+
+        expect(provider.preferredLocales) == ["es_ES", "zh-Hans"]
+    }
+
+    func testPreferringAppLanguageFallsBackWhenBundleHasNoLocalization() {
+        let provider: PreferredLocalesProvider = .mock(locales: ["zh-Hans"])
+        provider.setPreferApplicationLocale(true)
+
+        expect(provider.preferredLocales) == ["zh-Hans"]
+    }
+
+    func testAppLanguagePreservesRegionalPaywallLocale() {
+        let cases: [(app: String, system: [String], available: [String], expected: String)] = [
+            ("en", ["en-GB"], ["en_US", "en_GB"], "en_GB"),
+            ("pt", ["pt-PT"], ["pt_BR", "pt_PT"], "pt_PT"),
+            ("en", ["zh-Hans", "en-GB"], ["zh_Hans", "en_US", "en_GB"], "en_GB"),
+            ("en", ["zh-Hans"], ["zh_Hans", "en_US"], "en_US"),
+            ("en_US", ["en-GB"], ["en_US", "en_GB"], "en_US"),
+            ("zh-Hans", ["zh-Hant-TW"], ["zh_Hans", "zh_Hant"], "zh_Hans")
+        ]
+
+        for testCase in cases {
+            let provider: PreferredLocalesProvider = .mock(bundlePreferredLocale: testCase.app,
+                                                           locales: testCase.system)
+            provider.setPreferApplicationLocale(true)
+
+            let selectedLocale = Locale.selectPreferredLocale(
+                from: testCase.available.map(Locale.init(identifier:)),
+                preferredLocales: provider.preferredLocales.map(Locale.init(identifier:))
+            )
+
+            expect(selectedLocale).to(equal(Locale(identifier: testCase.expected)),
+                                      description: "App \(testCase.app), system \(testCase.system)")
+        }
+    }
+
+    func testAppLanguagePromotionDeduplicatesLocalesAndPreservesOverride() {
+        let provider: PreferredLocalesProvider = .mock(preferredLocaleOverride: "fr_FR",
+                                                       bundlePreferredLocale: "en",
+                                                       locales: ["zh-Hans", "en-GB", "en", "fr_FR"])
+        provider.setPreferApplicationLocale(true)
+
+        expect(provider.preferredLocales) == ["fr_FR", "en-GB", "en", "zh-Hans"]
+        expect(Locale.selectPreferredLocale(
+            from: [Locale(identifier: "en_GB"), Locale(identifier: "fr_FR")],
+            preferredLocales: provider.preferredLocales.map(Locale.init(identifier:))
+        )) == Locale(identifier: "fr_FR")
     }
 
     // MARK: - identifierForVendor
@@ -132,6 +253,7 @@ class SystemInfoTests: TestCase {
             finishTransactions: true,
             sandboxEnvironmentDetector: MockSandboxEnvironmentDetector(isSandbox: true),
             apiKey: "api_key",
+            deviceIdentifierCollectionMode: .automatic,
             preferredLocalesProvider: .mock()
         )
 
@@ -144,6 +266,7 @@ class SystemInfoTests: TestCase {
             finishTransactions: true,
             sandboxEnvironmentDetector: MockSandboxEnvironmentDetector(isSandbox: false),
             apiKey: "api_key",
+            deviceIdentifierCollectionMode: .automatic,
             preferredLocalesProvider: .mock()
         )
 
@@ -185,49 +308,50 @@ class SystemInfoTests: TestCase {
         expect(SystemInfo.apiBaseURL) == customURL
     }
 
-    func testRemoteConfigEnabledViaDangerousSettings() {
-        let dangerousSettings = DangerousSettings(
-            autoSyncPurchases: true,
-            internalSettings: DangerousSettings.Internal.default,
-            useWorkflows: true
-        )
+    func testRemoteConfigEnabledByDefault() {
         let systemInfo = SystemInfo(platformInfo: nil,
                                     finishTransactions: true,
                                     apiKey: "api_key",
-                                    dangerousSettings: dangerousSettings,
+                                    dangerousSettings: DangerousSettings(),
+                                    deviceIdentifierCollectionMode: .automatic,
                                     preferredLocalesProvider: .mock())
         expect(systemInfo.remoteConfigEnabled) == true
     }
 
-    func testRemoteConfigDisabledUnderCustomEntitlementComputationEvenWithWorkflows() {
+    func testRemoteConfigDisabledUnderCustomEntitlementComputation() {
         let dangerousSettings = DangerousSettings(
             autoSyncPurchases: true,
             customEntitlementComputation: true,
-            internalSettings: DangerousSettings.Internal.default,
-            useWorkflows: true
+            internalSettings: DangerousSettings.Internal.default
         )
         let systemInfo = SystemInfo(platformInfo: nil,
                                     finishTransactions: true,
                                     apiKey: "api_key",
                                     dangerousSettings: dangerousSettings,
+                                    deviceIdentifierCollectionMode: .automatic,
                                     preferredLocalesProvider: .mock())
         expect(systemInfo.remoteConfigEnabled) == false
     }
 
-    func testDangerousSettingsDifferingOnlyInUseWorkflowsAreNotEqual() {
-        // useWorkflows must participate in equality so reconfiguring with it toggled produces a
-        // new Purchases instance instead of returning the existing (deduped) one.
-        let withWorkflows = DangerousSettings(
-            autoSyncPurchases: true,
-            internalSettings: DangerousSettings.Internal.default,
-            useWorkflows: true
-        )
-        let withoutWorkflows = DangerousSettings(
-            autoSyncPurchases: true,
-            internalSettings: DangerousSettings.Internal.default,
-            useWorkflows: false
-        )
-        expect(withWorkflows) != withoutWorkflows
+}
+
+private final class SynchronizingSandboxEnvironmentDetector: SandboxEnvironmentDetector, @unchecked Sendable {
+
+    private let calls: Atomic<Int> = .init(0)
+    private let secondCallStarted = DispatchSemaphore(value: 0)
+
+    var callCount: Int { self.calls.value }
+
+    var isSandbox: Bool {
+        let callCount = self.calls.increment()
+
+        if callCount == 1 {
+            _ = self.secondCallStarted.wait(timeout: .now() + 0.25)
+        } else {
+            self.secondCallStarted.signal()
+        }
+
+        return true
     }
 
 }
@@ -248,6 +372,7 @@ private extension SystemInfo {
                           bundle: bundle,
                           sandboxEnvironmentDetector: sandboxDetector,
                           apiKey: "api_key",
+                          deviceIdentifierCollectionMode: .automatic,
                           preferredLocalesProvider: .mock())
     }
 
@@ -255,6 +380,7 @@ private extension SystemInfo {
         return .init(platformInfo: nil,
                      finishTransactions: true,
                      apiKey: "api_key",
+                     deviceIdentifierCollectionMode: .automatic,
                      preferredLocalesProvider: .mock())
     }
 

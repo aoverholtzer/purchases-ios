@@ -93,6 +93,7 @@ public struct CustomerCenterView: View {
             self._viewModel = .init(wrappedValue: CustomerCenterViewModel(actionWrapper: actionWrapper))
             self.mode = mode
             self.navigationOptions = navigationOptions
+            PurchasesUIService.activateIfNeeded()
     }
 
     // swiftlint:disable:next missing_docs
@@ -119,8 +120,17 @@ public struct CustomerCenterView: View {
     // swiftlint:disable:next missing_docs
     public var body: some View {
         navigationContent
+            .modifier(PresentationContextModifier { window, owner in
+                self.viewModel.updatePresentationWindow(window, reportedBy: owner)
+            })
             .task {
                 await loadInformationIfNeeded()
+                await viewModel.observePreviewCustomerInfoUpdates()
+            }
+            .transformEnvironment(\.openURL) { action in
+                if let provider = viewModel.purchasesProvider as? CustomerCenterPreviewProvider {
+                    action = provider.previewOpenURLAction
+                }
             }
             .onAppear {
 #if DEBUG
@@ -241,14 +251,15 @@ private extension CustomerCenterView {
     }
 
     func singlePurchaseView(_ screen: CustomerCenterConfigData.Screen) -> some View {
-        SubscriptionDetailView(
+        let purchase = viewModel.subscriptionsSection.first ?? viewModel.nonSubscriptionsSection.first
+        return SubscriptionDetailView(
             customerInfoViewModel: viewModel,
             screen: screen,
-            purchaseInformation: viewModel.subscriptionsSection.first
-                ?? viewModel.nonSubscriptionsSection.first,
+            purchaseInformation: purchase,
             showPurchaseHistory: viewModel.shouldShowSeeAllPurchases,
             showVirtualCurrencies: viewModel.shouldShowVirtualCurrencies,
             allowsMissingPurchaseAction: true,
+            purchaseObservationMode: .currentPurchase,
             purchasesProvider: self.viewModel.purchasesProvider,
             actionWrapper: self.viewModel.actionWrapper
         )

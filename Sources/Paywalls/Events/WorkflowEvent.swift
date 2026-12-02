@@ -55,9 +55,13 @@ extension WorkflowEvent {
         /// Not sent to the backend; used for local context only.
         public var workflowType: String?
         /// Not sent to the backend; used for local context only.
+        public var workflowName: String?
+        /// Not sent to the backend; used for local context only.
         public var stepType: String?
         /// Not sent to the backend; used for local context only.
         public var screenType: [String]
+        /// Not sent to the backend; used for local context only.
+        public var screenName: String?
         /// Set for `stepStarted` events; the step navigated from, if any.
         public var fromStepId: String?
         /// Set for `stepCompleted` events; the step navigated to, if any.
@@ -66,9 +70,9 @@ extension WorkflowEvent {
         public var entryReason: String?
         public var isFirstStep: Bool?
         public var isLastStep: Bool?
-        public var experimentId: String?
-        public var experimentVariant: String?
-        public var isLastVariantStep: Bool?
+        public var workflowBlobRef: String?
+        public var fallbackOriginalStepId: String?
+        public var experiment: ExperimentData?
 
         public init(
             workflowId: String,
@@ -76,32 +80,36 @@ extension WorkflowEvent {
             localeIdentifier: String = Locale.current.identifier,
             traceId: String? = nil,
             workflowType: String? = nil,
+            workflowName: String? = nil,
             stepType: String? = nil,
             screenType: [String] = [],
+            screenName: String? = nil,
             fromStepId: String? = nil,
             toStepId: String? = nil,
             entryReason: String? = nil,
             isFirstStep: Bool? = nil,
             isLastStep: Bool? = nil,
-            experimentId: String? = nil,
-            experimentVariant: String? = nil,
-            isLastVariantStep: Bool? = nil
+            workflowBlobRef: String? = nil,
+            fallbackOriginalStepId: String? = nil,
+            experiment: ExperimentData? = nil
         ) {
             self.workflowId = workflowId
             self.stepId = stepId
             self.localeIdentifier = localeIdentifier
             self.traceId = traceId
             self.workflowType = workflowType
+            self.workflowName = workflowName
             self.stepType = stepType
             self.screenType = screenType
+            self.screenName = screenName
             self.fromStepId = fromStepId
             self.toStepId = toStepId
             self.entryReason = entryReason
             self.isFirstStep = isFirstStep
             self.isLastStep = isLastStep
-            self.experimentId = experimentId
-            self.experimentVariant = experimentVariant
-            self.isLastVariantStep = isLastVariantStep
+            self.workflowBlobRef = workflowBlobRef
+            self.fallbackOriginalStepId = fallbackOriginalStepId
+            self.experiment = experiment
         }
 
     }
@@ -128,6 +136,34 @@ extension WorkflowEvent {
 
 }
 
+extension WorkflowEvent {
+
+    @_spi(Internal) public struct ExperimentData {
+
+        public var experimentId: String
+        public var experimentVariant: String
+
+        public init(experimentId: String, experimentVariant: String) {
+            self.experimentId = experimentId
+            self.experimentVariant = experimentVariant
+        }
+
+    }
+
+}
+
 extension WorkflowEvent.CreationData: Equatable, Codable, Sendable {}
+extension WorkflowEvent.ExperimentData: Equatable, Codable, Sendable {}
 extension WorkflowEvent.Data: Equatable, Codable, Sendable {}
 extension WorkflowEvent: Equatable, Codable, Sendable {}
+
+extension WorkflowEvent {
+
+    /// Why a workflow step was entered, as reported in ``WorkflowEvent/Data/entryReason``.
+    @_spi(Internal) public enum EntryReason: String {
+        case start
+        case forward
+        case back
+    }
+
+}

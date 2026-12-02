@@ -26,6 +26,17 @@ extension String {
             .addingPercentEncoding(withAllowedCharacters: .urlHostAllowed) ?? ""
     }
 
+    /// For a query value, where `urlQueryAllowed` would leave `+&=?;` literal: a `+` reaches the backend
+    /// as a space, and the rest split or end the parameter.
+    var trimmedAndEscapedForQuery: String {
+        return self
+            .trimmingWhitespacesAndNewLines
+            .addingPercentEncoding(withAllowedCharacters: Self.queryValueAllowed) ?? ""
+    }
+
+    private static let queryValueAllowed = CharacterSet.urlQueryAllowed
+        .subtracting(CharacterSet(charactersIn: "+&=?;"))
+
     /// Returns `nil` if `self` is an empty string.
     var notEmpty: String? {
         return self.isEmpty
@@ -51,12 +62,6 @@ extension String {
 
     var asData: Data {
         return Data(self.utf8)
-    }
-
-    func countOccurences(of character: Character) -> Int {
-        return self.reduce(0) {
-            return $1 == character ? $0 + 1 : $0
-        }
     }
 
     private static let remainderStartLength = 2

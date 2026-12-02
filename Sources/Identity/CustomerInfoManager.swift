@@ -30,8 +30,14 @@ class CustomerInfoManager {
     private var diagnosticsTracker: DiagnosticsTrackerType?
     private let dateProvider: DateProvider
 
+    /// Used to avoid notifying observers with a `CustomerInfo` that belongs to a user that is no longer current.
+    /// Weak because `IdentityManager` keeps a strong reference to this class.
+    weak var currentUserProvider: CurrentUserProvider?
+
     /// Underlying synchronized data for in-memory-only mutable state.
     private let data: Atomic<Data>
+
+    private let promotionalEntitlementExpirationScheduler: PromotionalEntitlementExpirationScheduler
 
     init(offlineEntitlementsManager: OfflineEntitlementsManager,
          operationDispatcher: OperationDispatcher,
@@ -40,7 +46,8 @@ class CustomerInfoManager {
          transactionFetcher: StoreKit2TransactionFetcherType,
          transactionPoster: TransactionPosterType,
          systemInfo: SystemInfo,
-         dateProvider: DateProvider = DateProvider()
+         dateProvider: DateProvider = DateProvider(),
+         promotionalEntitlementExpirationScheduler: PromotionalEntitlementExpirationScheduler = .init()
     ) {
         self.offlineEntitlementsManager = offlineEntitlementsManager
         self.operationDispatcher = operationDispatcher
@@ -50,8 +57,13 @@ class CustomerInfoManager {
         self.systemInfo = systemInfo
         self.dateProvider = dateProvider
         self.deviceCache = deviceCache
+        self.promotionalEntitlementExpirationScheduler = promotionalEntitlementExpirationScheduler
 
         self.data = .init(.init())
+
+        self.promotionalEntitlementExpirationScheduler.handler = { [weak self] appUserID in
+            self?.handlePromotionalEntitlementsExpired(appUserID: appUserID)
+        }
     }
 
     @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
@@ -124,8 +136,10 @@ class CustomerInfoManager {
                 let result = Result { try self.cachedCustomerInfo(appUserID: appUserID) }
 
                 // We want the specific error for diagnostics
-                let resultForDiagnostics = Result(result.value as? CustomerInfo,
-                                                  result.error ?? BackendError.missingCachedCustomerInfo())
+                let resultForDiagnostics: Result<CustomerInfo, Error> = Result(
+                    result.value as? CustomerInfo,
+                    result.error ?? BackendError.missingCachedCustomerInfo()
+                )
                 self.trackGetCustomerInfoResultIfNeeded(trackDiagnostics: trackDiagnostics,
                                                         startTime: startTime,
                                                         cacheFetchPolicy: fetchPolicy,
@@ -140,7 +154,7 @@ class CustomerInfoManager {
             }
 
         case .fetchCurrent:
-            self.systemInfo.isApplicationBackgrounded { isAppBackgrounded in
+            self.systemInfo.isApplicationBackgrounded { [self] isAppBackgrounded in
                 self.fetchAndCacheCustomerInfoData(
                     appUserID: appUserID,
                     isAppBackgrounded: isAppBackgrounded
@@ -191,16 +205,18 @@ class CustomerInfoManager {
                 }
             }
 
-            self.systemInfo.isApplicationBackgrounded { isAppBackgrounded in
-                self.fetchAndCacheCustomerInfoDataIfStale(appUserID: appUserID,
-                                                          isAppBackgrounded: isAppBackgrounded,
-                                                          completion: completionIfNotCalledAlready)
+            self.systemInfo.isApplicationBackgrounded { [self] isAppBackgrounded in
+                self.operationDispatcher.dispatchOnWorkerThread {
+                    self.fetchAndCacheCustomerInfoDataIfStale(appUserID: appUserID,
+                                                              isAppBackgrounded: isAppBackgrounded,
+                                                              completion: completionIfNotCalledAlready)
+                }
             }
 
         case .notStaleCachedOrFetched:
             let infoFromCache = try? self.cachedCustomerInfo(appUserID: appUserID)
 
-            self.systemInfo.isApplicationBackgrounded { isAppBackgrounded in
+            self.systemInfo.isApplicationBackgrounded { [self] isAppBackgrounded in
                 let isCacheStale = self.deviceCache.isCustomerInfoCacheStale(
                     appUserID: appUserID,
                     isAppBackgrounded: isAppBackgrounded
@@ -245,7 +261,8 @@ class CustomerInfoManager {
         guard let customerInfoData = cachedCustomerInfoData else { return nil }
 
         do {
-            let info: CustomerInfo = try JSONDecoder.default.decode(jsonData: customerInfoData)
+            let info: CustomerInfo = try CustomerInfo.decoder(dateProvider: self.dateProvider)
+                .decode(jsonData: customerInfoData)
 
             if info.schemaVersionIsCompatible {
                 return info.loadedFromCache()
@@ -268,6 +285,11 @@ class CustomerInfoManager {
             do {
                 let jsonData = try JSONEncoder.default.encode(customerInfo)
                 self.deviceCache.cache(customerInfo: jsonData, appUserID: appUserID)
+
+                if let attrs = customerInfo.subscriber.subscriberAttributes?.attributes {
+                    let map = Dictionary(uniqueKeysWithValues: attrs.map { ($0.key, $0) })
+                    self.deviceCache.merge(subscriberAttributes: map, appUserID: appUserID)
+                }
             } catch {
                 Logger.error(Strings.customerInfo.error_encoding_customerinfo(error))
             }
@@ -276,7 +298,8 @@ class CustomerInfoManager {
             self.clearCustomerInfoCache(forAppUserID: appUserID)
         }
 
-        self.sendUpdateIfChanged(customerInfo: customerInfo)
+        self.sendUpdateIfChanged(customerInfo: customerInfo, appUserID: appUserID)
+        self.trackPromotionalEntitlementExpirations(of: customerInfo, appUserID: appUserID)
     }
 
     func clearCustomerInfoCache(forAppUserID appUserID: String) {
@@ -331,9 +354,19 @@ class CustomerInfoManager {
         }
     }
 
-    private func sendUpdateIfChanged(customerInfo: CustomerInfo) {
+    private func sendUpdateIfChanged(customerInfo: CustomerInfo, appUserID: String) {
+        self.sendUpdateIfChanged(appUserID: appUserID) { _ in customerInfo }
+    }
+
+    /// `makeCustomerInfo` runs inside the lock against the current `lastSentCustomerInfo`; return `nil` to skip.
+    private func sendUpdateIfChanged(appUserID: String,
+                                     makeCustomerInfo: (CustomerInfo?) -> CustomerInfo?) {
+        // Read outside of the lock: `IdentityManager` reads `DeviceCache`, which must not happen while holding `data`.
+        let currentAppUserID = self.currentUserProvider?.currentAppUserID
+
         return self.modifyData {
             let lastSentCustomerInfo = $0.lastSentCustomerInfo
+            guard let customerInfo = makeCustomerInfo(lastSentCustomerInfo) else { return }
 
             if #available(iOS 15.0, tvOS 15.0, macOS 12.0, watchOS 8.0, *) {
                 if let tracker = self.diagnosticsTracker, lastSentCustomerInfo != customerInfo {
@@ -341,14 +374,34 @@ class CustomerInfoManager {
                 }
             }
 
-            guard !$0.customerInfoObserversByIdentifier.isEmpty, lastSentCustomerInfo != customerInfo else {
+            // A response for a user that is no longer current (e.g. an anonymous fetch that finished
+            // after `logIn`) must not be surfaced as the active user's `CustomerInfo`.
+            if let currentAppUserID, currentAppUserID != appUserID {
+                Logger.debug(Strings.customerInfo.not_sending_customerinfo_for_non_current_user(
+                    appUserID: appUserID,
+                    currentAppUserID: currentAppUserID
+                ))
                 return
             }
 
-            if $0.lastSentCustomerInfo != nil {
-                Logger.debug(Strings.customerInfo.sending_updated_customerinfo_to_delegate)
-            } else {
+            guard !$0.customerInfoObserversByIdentifier.isEmpty else {
+                return
+            }
+
+            let activeEntitlementsChanged = lastSentCustomerInfo.map {
+                Set($0.entitlements.active.keys) != Set(customerInfo.entitlements.active.keys)
+            } ?? false
+
+            guard lastSentCustomerInfo != customerInfo || activeEntitlementsChanged else {
+                return
+            }
+
+            if lastSentCustomerInfo == nil {
                 Logger.debug(Strings.customerInfo.sending_latest_customerinfo_to_delegate)
+            } else if lastSentCustomerInfo == customerInfo {
+                Logger.debug(Strings.customerInfo.sending_customerinfo_with_changed_active_entitlements_to_delegate)
+            } else {
+                Logger.debug(Strings.customerInfo.sending_updated_customerinfo_to_delegate)
             }
 
             $0.lastSentCustomerInfo = customerInfo
@@ -360,6 +413,47 @@ class CustomerInfoManager {
                     closure(lastSentCustomerInfo, customerInfo)
                 }
             }
+        }
+    }
+
+}
+
+// MARK: - Entitlement expiration
+
+extension CustomerInfoManager {
+
+    /// Starts (or restarts) tracking expirations of `customerInfo`'s active entitlements.
+    /// `cache(customerInfo:appUserID:)` does this automatically; this exists for `CustomerInfo`
+    /// that was read from cache without going through it.
+    func trackPromotionalEntitlementExpirations(of customerInfo: CustomerInfo, appUserID: String) {
+        #if !ENABLE_CUSTOM_ENTITLEMENT_COMPUTATION
+        guard !self.systemInfo.dangerousSettings.customEntitlementComputation,
+              !self.systemInfo.dangerousSettings.uiPreviewMode else {
+            return
+        }
+        // A late response for a user that is no longer current must not replace the current user's tracking.
+        if let currentAppUserID = self.currentUserProvider?.currentAppUserID, currentAppUserID != appUserID {
+            return
+        }
+        self.promotionalEntitlementExpirationScheduler.track(customerInfo, appUserID: appUserID)
+        #endif
+    }
+
+    /// Re-checks the last tracked `CustomerInfo` against the wall clock. Call on foreground: the
+    /// sleeping task does not advance while the process is suspended.
+    func checkPromotionalEntitlementExpirations() {
+        self.promotionalEntitlementExpirationScheduler.checkExpirations()
+    }
+
+    /// Sends observers the cached `CustomerInfo` decoded again now, which is what `customerInfo()`
+    /// would return: its promotional entitlements are evaluated against the device clock.
+    private func handlePromotionalEntitlementsExpired(appUserID: String) {
+        // Read outside of the lock: `DeviceCache` must not be accessed while holding `data`.
+        guard let customerInfo = try? self.cachedCustomerInfo(appUserID: appUserID) else { return }
+
+        self.sendUpdateIfChanged(appUserID: appUserID) { lastSentCustomerInfo in
+            // A different `lastSentCustomerInfo` means a newer one landed in between and already superseded this.
+            return lastSentCustomerInfo == customerInfo ? customerInfo : nil
         }
     }
 
@@ -608,7 +702,8 @@ extension CustomerInfoManager {
         let previewCustomerInfo = CustomerInfo(response: previewCustomerInfoResponse,
                                                entitlementVerification: .verified,
                                                sandboxEnvironmentDetector: BundleSandboxEnvironmentDetector.default,
-                                               httpResponseOriginalSource: .mainServer)
+                                               httpResponseOriginalSource: .mainServer,
+                                               unsyncedProductIdentifiers: [])
         return previewCustomerInfo
     }
 

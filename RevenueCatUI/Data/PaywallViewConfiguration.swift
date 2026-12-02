@@ -5,16 +5,23 @@
 //  Created by Nacho Soto on 1/19/24.
 //
 
+import Combine
 import Foundation
 
 @_spi(Internal) import RevenueCat
+
+enum WorkflowPresentationErrorBehavior: Equatable {
+    case endFlow
+    case keepCurrentScreen
+}
+
+typealias WorkflowPresentationErrorHandler = (NSError, WorkflowPresentationErrorBehavior) -> Void
 
 /// Parameters needed to configure a ``PaywallView``.
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 struct PaywallViewConfiguration {
 
     var content: Content
-    var customerInfo: CustomerInfo?
     var mode: PaywallViewMode
     var fonts: PaywallFontProvider
 
@@ -22,40 +29,122 @@ struct PaywallViewConfiguration {
     /// can have their own close buttons configured via the dashboard, so it's not used by the
     /// PaywallsV2View success path.
     var displayCloseButton: Bool
-    let useDraftPaywall: Bool
     var introEligibility: TrialOrIntroEligibilityChecker?
     var purchaseHandler: PurchaseHandler
     var promoOfferCache: PaywallPromoOfferCache?
+    /// Whether the paywall presents purchase and restore errors instead of delegating presentation to its host.
+    var displaysPurchaseAndRestoreErrors: Bool
     #if !os(tvOS)
+    var presentationBridge = PaywallPresentationBridge()
+    /// Receives a workflow configuration error and whether the current presentation can remain active.
+    var workflowPresentationErrorHandler: WorkflowPresentationErrorHandler?
     /// A pre-built workflow context to seed directly (injection/preview path), bypassing the
     /// backend fetch. When set, `PaywallView` renders the workflow paywall immediately. Set by the
     /// `PaywallView(workflowContext:)` initializer; tvOS has no workflow paywall UI.
-    var injectedWorkflowContext: WorkflowContext?
+    var workflowContext: WorkflowContext?
+    /// Set only for a checkpoint-launched workflow, which reports whether its gate lets the checkpoint pass.
+    var checkpointGateController: CheckpointWorkflowGateController?
     #endif
 
     init(
         content: Content,
-        customerInfo: CustomerInfo? = nil,
         mode: PaywallViewMode = .default,
         fonts: PaywallFontProvider = DefaultPaywallFontProvider(),
         displayCloseButton: Bool = false,
-        useDraftPaywall: Bool = false,
         introEligibility: TrialOrIntroEligibilityChecker? = nil,
         purchaseHandler: PurchaseHandler,
-        promoOfferCache: PaywallPromoOfferCache? = nil
+        promoOfferCache: PaywallPromoOfferCache? = nil,
+        displaysPurchaseAndRestoreErrors: Bool = true,
+        workflowPresentationErrorHandler: WorkflowPresentationErrorHandler? = nil
     ) {
         self.content = content
-        self.customerInfo = customerInfo
         self.mode = mode
         self.fonts = fonts
         self.displayCloseButton = displayCloseButton
-        self.useDraftPaywall = useDraftPaywall
         self.introEligibility = introEligibility
         self.purchaseHandler = purchaseHandler
         self.promoOfferCache = promoOfferCache
+        self.displaysPurchaseAndRestoreErrors = displaysPurchaseAndRestoreErrors
+        #if !os(tvOS)
+        self.workflowPresentationErrorHandler = workflowPresentationErrorHandler
+        #endif
+
+        PurchasesUIService.activateIfNeeded()
     }
 
 }
+
+#if !os(tvOS)
+/// Shares presentation state between the UIKit controller and its SwiftUI paywall.
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+final class PaywallPresentationBridge: ObservableObject {
+
+    @Published private(set) var hasPendingBackNavigationRequest = false
+    private var offeringProvider: (id: UUID, read: @MainActor () -> Offering?)?
+    private var workflowCompletionHandler: (@MainActor () -> Void)?
+    private var workflowDismissalHandler: (@MainActor () -> Void)?
+
+    var hasActiveWorkflow: Bool { self.workflowCompletionHandler != nil }
+
+    @MainActor
+    var displayedOffering: Offering? {
+        return self.offeringProvider?.read()
+    }
+
+    func paywallDidAppear(id: UUID, offering: @escaping @MainActor () -> Offering?) {
+        self.offeringProvider = (id, offering)
+    }
+
+    func paywallDidDisappear(id: UUID) {
+        // A replacement may already own the getter when an outgoing view disappears.
+        guard self.offeringProvider?.id == id else { return }
+        self.offeringProvider = nil
+    }
+
+    func workflowDidAppear(onCompletion: @escaping @MainActor () -> Void,
+                           onDismissal: @escaping @MainActor () -> Void) {
+        self.workflowCompletionHandler = onCompletion
+        self.workflowDismissalHandler = onDismissal
+    }
+
+    @MainActor
+    func trackWorkflowDismissal() {
+        self.workflowDismissalHandler?()
+    }
+
+    @MainActor
+    @discardableResult
+    func completeAndDismiss() -> Bool {
+        guard let handler = self.workflowCompletionHandler else { return false }
+        handler()
+        return true
+    }
+
+    func workflowDidDisappear() {
+        self.workflowCompletionHandler = nil
+        self.workflowDismissalHandler = nil
+        self.hasPendingBackNavigationRequest = false
+    }
+
+    @discardableResult
+    func navigateBack() -> Bool {
+        guard self.hasActiveWorkflow else { return false }
+        self.hasPendingBackNavigationRequest = true
+        return true
+    }
+
+    func takePendingBackNavigationRequest(isTransitioning: Bool) -> Bool {
+        guard !isTransitioning,
+              self.hasPendingBackNavigationRequest else {
+            return false
+        }
+
+        self.hasPendingBackNavigationRequest = false
+        return true
+    }
+
+}
+#endif
 
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 extension PaywallViewConfiguration {
@@ -66,6 +155,14 @@ extension PaywallViewConfiguration {
         case defaultOffering
         case offering(Offering)
         case offeringIdentifier(String, presentedOfferingContext: PresentedOfferingContext?)
+
+        /// The developer-supplied `Offering` instance, when the caller passed one directly.
+        var passedOffering: Offering? {
+            if case let .offering(offering) = self {
+                return offering
+            }
+            return nil
+        }
 
     }
 
@@ -78,11 +175,9 @@ extension PaywallViewConfiguration {
 
     init(
         offering: Offering? = nil,
-        customerInfo: CustomerInfo? = nil,
         mode: PaywallViewMode = .default,
         fonts: PaywallFontProvider = DefaultPaywallFontProvider(),
         displayCloseButton: Bool = false,
-        useDraftPaywall: Bool = false,
         introEligibility: TrialOrIntroEligibilityChecker? = nil,
         purchaseHandler: PurchaseHandler = PurchaseHandler.default(),
         promoOfferCache: PaywallPromoOfferCache? = nil
@@ -91,11 +186,9 @@ extension PaywallViewConfiguration {
 
         self.init(
             content: .optionalOffering(offering),
-            customerInfo: customerInfo,
             mode: mode,
             fonts: fonts,
             displayCloseButton: displayCloseButton,
-            useDraftPaywall: useDraftPaywall,
             introEligibility: introEligibility,
             purchaseHandler: handler,
             promoOfferCache: promoOfferCache

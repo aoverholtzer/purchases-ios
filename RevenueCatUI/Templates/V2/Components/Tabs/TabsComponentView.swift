@@ -46,6 +46,26 @@ class TabControlContext: ObservableObject {
         self._selectedTabId = .init(initialValue: calculatedDefaultTabId)
     }
 
+    private(set) var textPackageContextsByTabId: [String: PackageContext] = [:]
+
+    func configureTextPackageContexts(_ contexts: [String: PackageContext], parent: PackageContext) {
+        guard self.textPackageContextsByTabId.isEmpty else { return }
+        self.textPackageContextsByTabId = contexts.mapValues { context in
+            context === parent ? parent : PackageContext(
+                package: context.package,
+                variableContext: context.variableContext
+            )
+        }
+    }
+
+    @MainActor
+    func updateTextPackageContext(for tabId: String, from source: PackageContext) {
+        guard let package = source.package,
+              let context = self.textPackageContextsByTabId[tabId],
+              context !== source else { return }
+        context.update(package: package, variableContext: context.variableContext)
+    }
+
     var defaultTabIndex: Int? {
         return self.index(for: self.initialTabId)
     }
@@ -84,6 +104,8 @@ struct TabsComponentView: View {
             workflowDefaultPackage: self.workflowPackageContext?.selectedPackage,
             onDismiss: self.onDismiss
         )
+        // Nested tabs at the same parent index must initialize state for their own view model.
+        .id(ObjectIdentifier(self.viewModel))
     }
 }
 
@@ -105,6 +127,9 @@ struct LoadedTabsComponentView: View {
     @Environment(\.screenCondition)
     private var screenCondition
 
+    @Environment(\.paywallWindowSize)
+    private var paywallWindowSize
+
     @Environment(\.colorScheme)
     private var colorScheme
 
@@ -114,8 +139,17 @@ struct LoadedTabsComponentView: View {
     @Environment(\.selectedPackageId)
     private var selectedPackageId
 
+    @Environment(\.selectedPackageIsVisible)
+    private var selectedPackageIsVisible
+
     @Environment(\.paywallStateStore)
     private var stateStore
+
+    @Environment(\.offerEligibilityLoading)
+    private var offerEligibilityLoading
+
+    @Environment(\.offerEligibilityAvailability)
+    private var offerEligibilityAvailability
 
     private let viewModel: TabsComponentViewModel
     private let workflowDefaultPackage: Package?
@@ -124,30 +158,16 @@ struct LoadedTabsComponentView: View {
     @ObservedObject
     private var tabControlContext: TabControlContext
 
-    @State
-    private var tierPackageContexts: [String: PackageContext]
-
-    // MARK: - Parent's Own Selection Tracking
-    //
-    // These track the parent's "own" package selection (before any tab propagation).
-    // When switching to a tab WITHOUT packages, we restore this selection.
-    //
-    // Example:
-    //   1. Parent has Package A selected
-    //   2. User switches to Tab 1 (has Package C) → C is propagated to parent
-    //   3. User switches to Tab 2 (no packages) → restore parent to A (not C)
-    //
-    @State
-    private var parentOwnedPackage: Package?
+    private let selectionState: PackageContext.TabsState
 
     @State
-    private var parentOwnedVariableContext: PackageContext.VariableContext
+    private var appearanceID = UUID()
 
-    // Tracks whether the user made an explicit package selection (vs. using initial defaults).
-    // When false, tabs with packages should show their own defaults.
-    // When true, the user's selection should be preserved across tabs if the package exists in the tab.
-    @State
-    private var didUserSelectPackage: Bool = false
+    private var tierPackageContexts: [String: PackageContext] {
+        self.viewModel.tabViewModels.mapValues { tab in
+            self.selectionState.contextsByTabId[tab.tab.id] ?? self.packageContext
+        }
+    }
 
     var activeTabViewModel: TabViewModel? {
         return self.viewModel.tabViewModels[self.tabControlContext.selectedTabId] ??
@@ -160,8 +180,8 @@ struct LoadedTabsComponentView: View {
     /// - Tabs with packages + user made selection: preserve user's selection
     /// - Tabs with packages + no user selection: return nil to use tab's default
     private func effectiveParentOwnedPackage(for tabViewModel: TabViewModel) -> Package? {
-        if tabViewModel.packages.isEmpty || self.didUserSelectPackage {
-            return self.parentOwnedPackage
+        if tabViewModel.packages.isEmpty || self.selectionState.didUserSelectPackage {
+            return self.selectionState.parentOwnedPackage
         } else {
             return nil
         }
@@ -181,9 +201,14 @@ struct LoadedTabsComponentView: View {
 
         self.tabControlContext = tabControlContext ?? viewModel.tabControlContext
 
-        // Store the parent's initial selection for restoration when switching to package-less tabs
-        self._parentOwnedPackage = .init(initialValue: parentPackageContext.package)
-        self._parentOwnedVariableContext = .init(initialValue: parentPackageContext.variableContext)
+        self.selectionState = parentPackageContext.tabsState(for: viewModel)
+        defer {
+            let contexts = viewModel.tabViewModels.mapValues { tab in
+                self.selectionState.contextsByTabId[tab.tab.id] ?? parentPackageContext
+            }
+            self.tabControlContext.configureTextPackageContexts(contexts, parent: parentPackageContext)
+        }
+        guard self.selectionState.contextsByTabId.isEmpty else { return }
 
         // MARK: - Package Context Inheritance for Tabs
         //
@@ -202,8 +227,8 @@ struct LoadedTabsComponentView: View {
         //   This ensures they always reflect the current parent selection and stay in sync
         //   automatically when the parent context changes.
         //
-        self._tierPackageContexts = .init(initialValue: Dictionary(
-            uniqueKeysWithValues: viewModel.tabViewModels.map { key, tabViewModel -> (String, PackageContext) in
+        self.selectionState.contextsByTabId = Dictionary(
+            uniqueKeysWithValues: viewModel.tabViewModels.compactMap { key, tabViewModel -> (String, PackageContext)? in
                 if !tabViewModel.packages.isEmpty {
                     // Tab has its own packages - create context with tab's packages.
                     let packageContext = PackageContext(
@@ -211,7 +236,10 @@ struct LoadedTabsComponentView: View {
                             parentPackage: parentPackageContext.package,
                             tabPackages: tabViewModel.packages,
                             workflowDefaultPackage: workflowDefaultPackage,
-                            tabDefaultPackage: tabViewModel.defaultSelectedPackage
+                            // Provisional: view `init` has no environment, so variable/eligibility rules
+                            // can't be evaluated yet. `reconcileSelection` corrects this once the body
+                            // resolves the real context.
+                            tabDefaultPackage: tabViewModel.defaultSelectedPackage(in: .provisional)
                         ),
                         variableContext: .init(
                             packages: tabViewModel.packages,
@@ -222,10 +250,64 @@ struct LoadedTabsComponentView: View {
                 } else {
                     // Tab has no packages - use parent context directly.
                     // This ensures the tab always shows the current parent selection.
-                    return (key, parentPackageContext)
+                    return nil
                 }
             }
-        ))
+        )
+    }
+
+    private var packageSelectionContext: PackageSelectionContext {
+        return PackageSelectionContext(
+            condition: self.screenCondition,
+            customVariables: self.customVariables,
+            windowSize: self.paywallWindowSize,
+            isEligibleForIntroOffer: { [introOfferEligibilityContext] in
+                introOfferEligibilityContext.isEligible(package: $0)
+            },
+            isEligibleForPromoOffer: { [paywallPromoOfferCache] in
+                paywallPromoOfferCache.isMostLikelyEligible(for: $0)
+            }
+        )
+    }
+
+    /// Moves the selection off a package that isn't rendering.
+    ///
+    /// The selection seeded in `init` can't evaluate rules that depend on custom variables or offer
+    /// eligibility, and eligibility lands after first render, so the seeded package may turn out to be
+    /// hidden.
+    private func reconcileSelection(_ context: PackageContext, tabViewModel: TabViewModel) {
+        // A root row can intentionally clear the tab's highlight. Resuming after a sheet
+        // must preserve that manual root choice while it can still render.
+        if self.selectedPackageIsVisible(),
+           self.selectionState.didUserSelectPackage,
+           self.packageContext.package?.identifier == self.selectionState.parentOwnedPackage?.identifier,
+           TabPackageParentPropagation.shouldSuppressNotifyingParent(
+            tabPackage: context.package,
+            tabPackageIdentifiers: Set(tabViewModel.packages.map(\.identifier)),
+            parentPackage: self.packageContext.package
+           ) {
+            return
+        }
+
+        guard !self.packageContext.isPresentingSheet,
+              let resolved = tabViewModel.reconciledSelection(
+            current: context.package,
+            in: self.packageSelectionContext,
+            offerEligibilityLoading: self.offerEligibilityLoading,
+            offerEligibilityAvailability: self.offerEligibilityAvailability
+        ) else {
+            return
+        }
+
+        if tabViewModel.validatedSelection(
+            context.manuallySelectedPackage,
+            in: self.packageSelectionContext,
+            offerEligibilityLoading: self.offerEligibilityLoading,
+            offerEligibilityAvailability: self.offerEligibilityAvailability
+        ) == nil {
+            context.clearManualSelection()
+        }
+        context.update(package: resolved, variableContext: context.variableContext, isReconcile: true)
     }
 
     /// Determines the initial package selection for a tab that has its own packages.
@@ -244,21 +326,46 @@ struct LoadedTabsComponentView: View {
            tabPackages.contains(where: { $0.identifier == cached.identifier }) {
             return cached
         }
-        return workflowDefaultPackage ?? tabDefaultPackage
+        return Self.effectiveTabDefaultPackage(
+            workflowDefaultPackage: workflowDefaultPackage,
+            tabPackages: tabPackages,
+            tabDefaultPackage: tabDefaultPackage
+        )
+    }
+
+    /// Picks the default selection for a tab, preferring the workflow-global default only when this
+    /// tab actually offers it.
+    ///
+    /// `WorkflowContext` derives its default by flattening every tab, so on a paywall whose tabs hold
+    /// disjoint packages that default belongs to whichever tab declares one first. Letting it win
+    /// everywhere leaves the other tabs with a package they don't list, so nothing renders as selected.
+    static func effectiveTabDefaultPackage(
+        workflowDefaultPackage: Package?,
+        tabPackages: [Package],
+        tabDefaultPackage: Package?
+    ) -> Package? {
+        if let workflowDefaultPackage,
+           tabPackages.contains(where: { $0.identifier == workflowDefaultPackage.identifier }) {
+            return workflowDefaultPackage
+        }
+        return tabDefaultPackage
     }
 
     var body: some View {
+        let isEligibleForIntroOffer = self.introOfferEligibilityContext.isEligible(
+            package: self.packageContext.package
+        )
+        let isEligibleForPromoOffer = self.paywallPromoOfferCache.isMostLikelyEligible(
+            for: self.packageContext.package
+        )
         let style = viewModel.styles(
             state: self.componentViewState,
             condition: self.screenCondition,
-            isEligibleForIntroOffer: self.introOfferEligibilityContext.isEligible(
-                package: self.packageContext.package
-            ),
-            isEligibleForPromoOffer: self.paywallPromoOfferCache.isMostLikelyEligible(
-                for: self.packageContext.package
-            ),
+            isEligibleForIntroOffer: isEligibleForIntroOffer,
+            isEligibleForPromoOffer: isEligibleForPromoOffer,
             selectedPackageId: self.selectedPackageId,
             customVariables: self.customVariables,
+            windowSize: self.paywallWindowSize,
             colorScheme: self.colorScheme
         )
 
@@ -270,9 +377,19 @@ struct LoadedTabsComponentView: View {
                 parentPackageContext: self.packageContext,
                 tabPackageIdentifiers: Set(activeTabViewModel.packages.map(\.identifier)),
                 onChange: { context in
+                    self.tabControlContext.updateTextPackageContext(
+                        for: self.tabControlContext.selectedTabId,
+                        from: context
+                    )
+                    // A package-less tab shares the parent's context, so this would only clear it.
+                    guard context !== self.packageContext, !self.packageContext.isPresentingSheet else { return }
+
+                    // The manual choice belongs to the tab context. Mirroring it must not
+                    // create a manual choice in another Tabs instance sharing this parent.
                     self.packageContext.update(
                         package: context.package,
-                        variableContext: context.variableContext
+                        variableContext: context.variableContext,
+                        isReconcile: true
                     )
                 },
                 onDismiss: self.onDismiss
@@ -280,25 +397,88 @@ struct LoadedTabsComponentView: View {
             .environmentObject(self.tabControlContext)
             .environmentObject(tierPackageContext)
             .environment(
-                \.planSelectionDefaultPackage,
-                self.workflowDefaultPackage ?? activeTabViewModel.defaultSelectedPackage
+                \.selectedPackageIsVisible,
+                {
+                    tierPackageContext === self.packageContext ? self.selectedPackageIsVisible()
+                        : activeTabViewModel.validatedSelection(
+                        tierPackageContext.package,
+                        in: self.packageSelectionContext,
+                        offerEligibilityLoading: self.offerEligibilityLoading,
+                        offerEligibilityAvailability: self.offerEligibilityAvailability
+                    ) != nil
+                }
             )
+            .environment(
+                \.planSelectionDefaultPackage,
+                Self.effectiveTabDefaultPackage(
+                    workflowDefaultPackage: self.workflowDefaultPackage,
+                    tabPackages: activeTabViewModel.packages,
+                    tabDefaultPackage: activeTabViewModel.defaultSelectedPackage(
+                        in: self.packageSelectionContext
+                    )
+                )
+            )
+            // Each eligibility result can independently flip package visibility.
+            .onChangeOf(self.offerEligibilityLoading) { _ in
+                self.reconcileSelection(tierPackageContext, tabViewModel: activeTabViewModel)
+            }
+            // A window resize (rotation, Split View, Stage Manager) can hide the
+            // selected package via a window size condition.
+            .onChangeOf(self.paywallWindowSize) { _ in
+                self.reconcileSelection(tierPackageContext, tabViewModel: activeTabViewModel)
+            }
+            .onChangeOf(self.customVariables) { _ in
+                self.reconcileSelection(tierPackageContext, tabViewModel: activeTabViewModel)
+            }
+            .onChangeOf(self.screenCondition) { _ in
+                self.reconcileSelection(tierPackageContext, tabViewModel: activeTabViewModel)
+            }
+            .onChangeOf(self.packageContext.isPresentingSheet) { isPresenting in
+                if !isPresenting {
+                    // Sheet updates are ignored by parent selection tracking while presented.
+                    // Dismissal can keep the same package, so no package change will refresh this cache.
+                    if activeTabViewModel.packages.isEmpty {
+                        self.selectionState.parentOwnedPackage = self.packageContext.package
+                        self.selectionState.parentOwnedVariableContext = self.packageContext.variableContext
+                    } else {
+                        tierPackageContext.adoptRetainedSheetPackage(
+                            from: self.packageContext,
+                            tabPackages: activeTabViewModel.packages
+                        )
+                    }
+                    self.reconcileSelection(tierPackageContext, tabViewModel: activeTabViewModel)
+                }
+            }
             .onAppear {
-                if !self.viewModel.didSeedInitialState {
-                    self.viewModel.didSeedInitialState = true
+                let shouldRestorePackage = self.selectionState.registerAppearance(id: self.appearanceID)
+                // The provisional selection made in `init` couldn't evaluate variable/eligibility rules.
+                self.reconcileSelection(tierPackageContext, tabViewModel: activeTabViewModel)
+                if !self.packageContext.isPresentingSheet, !self.selectionState.didSeedInitialState {
+                    self.selectionState.didSeedInitialState = true
+                    self.tabControlContext.updateTextPackageContext(
+                        for: self.tabControlContext.selectedTabId,
+                        from: tierPackageContext
+                    )
                     // Seed the store with the initial selection so components that react to the tab
                     // render their correct state on first appearance. A no-op when the declared
                     // default already matches the initial tab.
                     self.publishSelectedTabState(self.tabControlContext.selectedTabId)
-                    // Propagate the initial tab's package to parent context for the purchase button.
-                    // Subsequent changes are handled by the onChange callback in LoadedTabComponentView.
-                    if let package = tierPackageContext.package {
-                        self.packageContext.update(
-                            package: package,
-                            variableContext: tierPackageContext.variableContext
-                        )
-                    }
                 }
+                // Restore the visible tab on a revisit too, without a duplicate measuring branch
+                // overwriting a selection that the displayed copy has already propagated.
+                if shouldRestorePackage,
+                   !self.packageContext.isPresentingSheet,
+                   let package = tierPackageContext.package,
+                   tierPackageContext !== self.packageContext {
+                    self.packageContext.update(
+                        package: package,
+                        variableContext: tierPackageContext.variableContext,
+                        isReconcile: true
+                    )
+                }
+            }
+            .onDisappear {
+                self.selectionState.unregisterAppearance(id: self.appearanceID)
             }
             // MARK: - Tab Switch Handling
             //
@@ -311,33 +491,62 @@ struct LoadedTabsComponentView: View {
             //    - If user made an explicit selection AND it's in the tab → keep it
             //    - Otherwise → use tab's default
             //
-            .onChangeOf(self.tabControlContext.selectedTabId) { newTabId in
+            // `onChange` never fires here: its branch reads `selectedTabId`, so a switch rebuilds
+            // the subtree and re-installs it with the new id already as its baseline.
+            // `dropFirst` drops the value the publisher replays on subscribe, which is not a
+            // switch. `removeDuplicates` drops taps on the already-selected tab, which would
+            // otherwise restore the tab default over the package the user just picked.
+            .onReceive(
+                self.tabControlContext.$selectedTabId.removeDuplicates().dropFirst()
+            ) { newTabId in
                 // Publish the new selection before the package-restoration guard so dependent
                 // components re-resolve their `state` conditions even for tabs without packages.
                 self.publishSelectedTabState(newTabId)
 
-                guard let newTabViewModel = self.viewModel.tabViewModels[newTabId],
+                guard !self.packageContext.isPresentingSheet,
+                      let newTabViewModel = self.viewModel.tabViewModels[newTabId],
                       let newTierPackageContext = self.tierPackageContexts[newTabId] else {
                     return
                 }
 
+                let rememberedPackage = newTabViewModel.validatedSelection(
+                    newTierPackageContext.manuallySelectedPackage,
+                    in: self.packageSelectionContext,
+                    offerEligibilityLoading: self.offerEligibilityLoading,
+                    offerEligibilityAvailability: self.offerEligibilityAvailability
+                )
+                if rememberedPackage == nil, !newTabViewModel.packages.isEmpty {
+                    newTierPackageContext.clearManualSelection()
+                }
+
                 let updatePlan = TabsPackageSelectionResolver.resolveTabSwitch(
                     parentOwnedPackage: effectiveParentOwnedPackage(for: newTabViewModel),
-                    parentOwnedVariableContext: self.parentOwnedVariableContext,
+                    parentOwnedVariableContext: self.selectionState.parentOwnedVariableContext,
                     parentCurrentVariableContext: self.packageContext.variableContext,
                     tabPackages: newTabViewModel.packages,
-                    tabDefaultPackage: self.workflowDefaultPackage ?? newTabViewModel.defaultSelectedPackage
+                    rememberedPackage: rememberedPackage,
+                    tabDefaultPackage: Self.effectiveTabDefaultPackage(
+                        workflowDefaultPackage: self.workflowDefaultPackage,
+                        tabPackages: newTabViewModel.packages,
+                        tabDefaultPackage: newTabViewModel.defaultSelectedPackage(
+                            in: self.packageSelectionContext
+                        )
+                    )
                 )
                 if let tabUpdate = updatePlan.tabUpdate {
                     newTierPackageContext.update(
                         package: tabUpdate.package,
-                        variableContext: tabUpdate.variableContext
+                        variableContext: tabUpdate.variableContext,
+                        isReconcile: true
                     )
                 }
+                self.tabControlContext.updateTextPackageContext(for: newTabId, from: newTierPackageContext)
                 if let parentUpdate = updatePlan.parentUpdate {
+                    // Switching tabs restores a selection rather than making one, so it isn't a tap.
                     self.packageContext.update(
                         package: parentUpdate.package,
-                        variableContext: parentUpdate.variableContext
+                        variableContext: parentUpdate.variableContext,
+                        isReconcile: true
                     )
                 }
             }
@@ -352,10 +561,11 @@ struct LoadedTabsComponentView: View {
             // - User selection: newPackage != tab's current package → track it
             //
             .onChangeOf(self.packageContext.package) { newPackage in
+                guard !self.packageContext.isPresentingSheet else { return }
                 guard let newPackage = newPackage else {
                     // Parent selection cleared; track it so package-less tabs restore nil.
-                    self.parentOwnedPackage = nil
-                    self.parentOwnedVariableContext = self.packageContext.variableContext
+                    self.selectionState.parentOwnedPackage = nil
+                    self.selectionState.parentOwnedVariableContext = self.packageContext.variableContext
                     return
                 }
 
@@ -372,25 +582,44 @@ struct LoadedTabsComponentView: View {
                     return
                 }
 
-                // This is a user selection - track it
-                self.didUserSelectPackage = true
-                self.parentOwnedPackage = newPackage
-                self.parentOwnedVariableContext = self.packageContext.variableContext
+                // A user selection, unless a reconcile made it. Set-only: it can't clear an earlier one.
+                if !self.packageContext.lastUpdateWasReconcile {
+                    self.selectionState.didUserSelectPackage = true
+                }
+                self.selectionState.parentOwnedPackage = newPackage
+                self.selectionState.parentOwnedVariableContext = self.packageContext.variableContext
 
                 // If the package is in the current tab's packages, also update the tab
                 if packageIsInTab {
                     tierPackageContext.update(
                         package: newPackage,
-                        variableContext: self.packageContext.variableContext
+                        variableContext: self.packageContext.variableContext,
+                        isReconcile: true
                     )
                 } else if !tabHasNoPackages {
                     // Root-only selection: clear tab highlight. Parent is not updated here;
                     // `LoadedTabComponentView` suppresses propagating this nil to the parent.
                     tierPackageContext.update(
                         package: nil,
-                        variableContext: tierPackageContext.variableContext
+                        variableContext: tierPackageContext.variableContext,
+                        isReconcile: true
                     )
                 }
+            }
+            .redactedWhileOfferEligibilityLoads(
+                self.viewModel,
+                isEligibleForIntroOffer: isEligibleForIntroOffer,
+                isEligibleForPromoOffer: isEligibleForPromoOffer
+            ) { intro, promo in
+                self.viewModel.visible(
+                    state: self.componentViewState,
+                    condition: self.screenCondition,
+                    isEligibleForIntroOffer: intro,
+                    isEligibleForPromoOffer: promo,
+                    selectedPackageId: self.selectedPackageId,
+                    customVariables: self.customVariables,
+                    windowSize: self.paywallWindowSize
+                )
             }
         }
     }

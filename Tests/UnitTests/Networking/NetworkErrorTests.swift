@@ -204,6 +204,18 @@ class NetworkErrorAsPurchasesErrorTests: BaseErrorTests {
 
 class NetworkErrorTests: TestCase {
 
+    func testURLRequestTimeoutRecognizesNSErrorReturnedByURLSessionOnMacOS() {
+        let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+
+        expect(error.isURLRequestTimeout) == true
+    }
+
+    func testURLRequestTimeoutRejectsMatchingCodeFromDifferentDomain() {
+        let error = NSError(domain: "not-a-url-error", code: NSURLErrorTimedOut)
+
+        expect(error.isURLRequestTimeout) == false
+    }
+
     func testSuccessfullySyncedTrue() {
         let errors = [
             error(Self.responseError(.unauthorized)),
@@ -379,6 +391,15 @@ class NetworkErrorTests: TestCase {
             expect(Self.urlError(code).isDeviceConnectivityError)
                 .to(beFalse(), description: "URLError code \(code) should not be a device connectivity error")
         }
+    }
+
+    func testBadURLErrorIsAllowedToRetryWithFallbackHost() {
+        // `-1000` never reaches the host, but it isn't caused by the device lacking connectivity either,
+        // so another host may still succeed.
+        let error = Self.urlError(NSURLErrorBadURL)
+
+        expect(error.isDeviceConnectivityError) == false
+        expect(error.isAllowedToRetryWithFallbackHost) == true
     }
 
     func testIsDeviceConnectivityErrorFalseForNonNetworkErrors() {

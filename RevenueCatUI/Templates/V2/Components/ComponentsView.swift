@@ -25,34 +25,80 @@ struct ComponentsView: View {
     @Environment(\.overlaidHeaderHeight)
     private var overlaidHeaderHeight
 
+    @Environment(\.workflowRenderingContext) private var workflowRenderingContext
+
+    @Environment(\.nativePaywallHiddenLayoutButtons) private var hiddenNativeButtons
+    @Environment(\.nativePaywallInvisibleLayoutButtons) private var invisibleButtons
+    @Environment(\.nativePaywallBodyHeroIdentifier) private var bodyHeroIdentifier
+    @Environment(\.nativePaywallBodySafeAreaRestored) private var bodySafeAreaRestored
+    @Environment(\.nativePaywallLayoutButtons) private var registeredLayoutButtons
+
     let componentViewModels: [PaywallComponentViewModel]
-    /// When true, applies safe area top padding to all children except the first.
-    /// Used for ZStacks where the first child is a hero image that bleeds into the safe area.
-    private let pushNonFirstChildrenBelowSafeArea: Bool
+    /// The hero branch stays above the safe area while overlapping siblings receive padding.
+    private let safeAreaExemptChildIndex: Int?
     private let onDismiss: () -> Void
     private let defaultPackage: Package?
+    private let hasNonSheetPackages: Bool
+
+    private var bodyHeroInsetAlreadyRestored: Bool {
+        guard let bodyHeroIdentifier else { return false }
+        return self.bodySafeAreaRestored
+            && self.componentViewModels.first?.firstNativeMediaIdentifier == bodyHeroIdentifier
+    }
 
     init(
         componentViewModels: [PaywallComponentViewModel],
-        pushNonFirstChildrenBelowSafeArea: Bool = false,
         onDismiss: @escaping () -> Void,
-        defaultPackage: Package? = nil
+        defaultPackage: Package? = nil,
+        hasNonSheetPackages: Bool = true,
+        safeAreaExemptChildIndex: Int? = nil
     ) {
         self.componentViewModels = componentViewModels
-        self.pushNonFirstChildrenBelowSafeArea = pushNonFirstChildrenBelowSafeArea
+        self.safeAreaExemptChildIndex = safeAreaExemptChildIndex
         self.onDismiss = onDismiss
         self.defaultPackage = defaultPackage
+        self.hasNonSheetPackages = hasNonSheetPackages
     }
 
     var body: some View {
-        ForEach(Array(componentViewModels.enumerated()), id: \.offset) { index, item in
+        ForEach(self.componentViewModels.indicesExcludingNativeButtons(
+            self.hiddenNativeButtons, invisibleButtons: self.invisibleButtons
+        ), id: \.self) { index in
+            let item = self.componentViewModels[index]
             view(for: item)
+                .background {
+                    if let bodyHeroIdentifier, item.nativeMediaIdentifier == bodyHeroIdentifier {
+                        GeometryReader { geometry in
+                            Color.clear.preference(
+                                key: NativePaywallVisibleBodyHeroKey.self,
+                                value: geometry.size.width > 0 && geometry.size.height > 0
+                            )
+                        }
+                    }
+                }
                 .padding(
                     .top,
-                    index > 0 && pushNonFirstChildrenBelowSafeArea
+                    self.safeAreaExemptChildIndex != nil
+                        && index != self.safeAreaExemptChildIndex
+                        && !self.bodyHeroInsetAlreadyRestored
                         ? max(safeAreaInsets.top, overlaidHeaderHeight)
                         : 0
                 )
+                .applyIf(self.workflowRenderingContext.isHeader) { view in
+                    view.background {
+                        switch item {
+                        case .stack, .root:
+                            EmptyView() // Descendants report their own rendered content.
+                        default:
+                            GeometryReader { geometry in
+                                Color.clear.preference(
+                                    key: NativePaywallHeaderContentKey.self,
+                                    value: .init(hasVisibleContent: geometry.size.width > 0 && geometry.size.height > 0)
+                                )
+                            }
+                        }
+                    }
+                }
         }
     }
 
@@ -64,12 +110,15 @@ struct ComponentsView: View {
             RootView(
                 viewModel: viewModel,
                 onDismiss: onDismiss,
-                defaultPackage: defaultPackage
+                defaultPackage: defaultPackage,
+                hasNonSheetPackages: hasNonSheetPackages
             )
         case .text(let viewModel):
             TextComponentView(viewModel: viewModel)
+                .workflowSkeletonShimmer()
         case .image(let viewModel):
             ImageComponentView(viewModel: viewModel)
+                .workflowSkeletonShimmer()
         case .icon(let viewModel):
             IconComponentView(viewModel: viewModel)
         case .stack(let viewModel):
@@ -77,6 +126,9 @@ struct ComponentsView: View {
                 viewModel: viewModel,
                 onDismiss: onDismiss
             )
+            .environment(\.nativePaywallStackRegistrationHandled,
+                         viewModel.nativeButtonContainerIdentifiers?.isSubset(of: self.registeredLayoutButtons) == true)
+            .workflowSkeletonShimmer()
         case .button(let viewModel):
             ButtonComponentView(viewModel: viewModel, onDismiss: onDismiss)
         case .package(let viewModel):
@@ -101,6 +153,8 @@ struct ComponentsView: View {
             VideoComponentView(viewModel: viewModel)
         case .countdown(let viewModel):
             CountdownComponentView(viewModel: viewModel, onDismiss: onDismiss)
+        case .webView(let viewModel):
+            WebViewComponentView(viewModel: viewModel)
         }
     }
 }

@@ -222,6 +222,41 @@ final class RemoteConfigurationDecodingTests: TestCase {
         ]
     }
 
+    func testDeserializesSubscriberDimensionsAsInlineContent() throws {
+        let payload = """
+        {
+          "domain": "app",
+          "manifest": "v1.1710000600.subscriber_dimensions:etag1",
+          "active_topics": ["subscriber_dimensions"],
+          "topics": {
+            "subscriber_dimensions": {
+              "default": {
+                "dimensions": {
+                  "country": "ES",
+                  "subscription_status": null,
+                  "total_renewals": 0
+                },
+                "as_of": 1790858464258
+              }
+            }
+          }
+        }
+        """.asData
+
+        let response = try JSONDecoder.default.decode(RemoteConfiguration.self, from: payload)
+        let item = try XCTUnwrap(
+            response.topics.entries[RemoteConfigTopic.subscriberDimensions.wireName]?["default"]
+        )
+
+        expect(item.blobRef).to(beNil())
+        expect(item.content["dimensions"]) == [
+            "country": "ES",
+            "subscription_status": nil,
+            "total_renewals": 0
+        ]
+        expect(item.content["as_of"]) == 1790858464258
+    }
+
     func testBlobRefItemWithPrefetch() throws {
         let item = try JSONDecoder.default.decode(
             RemoteConfiguration.ConfigItem.self,
@@ -369,6 +404,25 @@ final class RemoteConfigurationDecodingTests: TestCase {
 
         expect(json["blob_ref"] as? String) == "AAECAwQFBgcICQoLDA0ODxAREhMUFRYX"
         expect(json["prefetch"]).to(beNil())
+    }
+
+    func testConfigItemPreservesOpaqueKeysAcrossRoundTrip() throws {
+        let conditionHash = "349OzehoTyCAdiZblj9w0J0yD-Uow8X3"
+        let data = """
+        {
+          "blob_ref": "audiences-ref",
+          "prefetch": true,
+          "\(conditionHash)": false
+        }
+        """.asData
+
+        let decoded = try JSONDecoder.default.decode(RemoteConfiguration.ConfigItem.self, from: data)
+        let persisted = try JSONEncoder.default.encode(decoded)
+        let restored = try JSONDecoder.default.decode(RemoteConfiguration.ConfigItem.self, from: persisted)
+
+        expect(restored.content) == [conditionHash: false]
+        expect(restored.blobRef) == "audiences-ref"
+        expect(restored.prefetch) == true
     }
 
     func testRequestEncodingOmitsDomain() throws {

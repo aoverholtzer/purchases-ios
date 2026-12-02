@@ -34,7 +34,8 @@ class HTTPResponseTests: TestCase {
             requestHeaders: [:],
             publicKey: nil,
             isLoadShedderResponse: false,
-            isFallbackUrlResponse: false
+            isFallbackUrlResponse: false,
+            iamEnabled: false
         )
 
         expect(verifiedResponse.verificationResult) == .notRequested
@@ -55,7 +56,8 @@ class HTTPResponseTests: TestCase {
             requestHeaders: [:],
             publicKey: key,
             isLoadShedderResponse: false,
-            isFallbackUrlResponse: false
+            isFallbackUrlResponse: false,
+            iamEnabled: false
         )
 
         expect(verifiedResponse.verificationResult) == .notRequested
@@ -76,10 +78,11 @@ class HTTPResponseTests: TestCase {
             requestHeaders: [:],
             publicKey: key,
             isLoadShedderResponse: false,
-            isFallbackUrlResponse: false
+            isFallbackUrlResponse: false,
+            iamEnabled: false
         )
 
-        expect(verifiedResponse.verificationResult) == .failed
+        expect(verifiedResponse.verificationResult) == .failed(.missingSignature)
     }
 
     func testValueForHeaderFieldWithNonExistingField() {
@@ -349,6 +352,17 @@ class ErrorResponseTests: TestCase {
         expect(result.attributeErrors).to(beEmpty())
     }
 
+    func testErrorResponseWithRejectedParameter() throws {
+        let result = try self.decode(Self.rejectedParameterResponse)
+        expect(result.param) == "link_to_id"
+        expect(result.message) == "link_to_id is not a valid token, it should be a non-expired RC id_token"
+        expect(result.code) == .unknownBackendError
+    }
+
+    func testErrorResponseWithoutARejectedParameter() throws {
+        expect(try self.decode(Self.onlyMessageError).param).to(beNil())
+    }
+
     func testErrorResponseWithUnknownErrorCode() throws {
         let result = try self.decode(Self.unknownError)
 
@@ -386,6 +400,16 @@ private extension ErrorResponseTests {
     static let onlyMessageError = """
         {
         "message": "Something is wrong but we don't know what."
+        }
+        """
+
+    static let rejectedParameterResponse = """
+        {
+        "object": "error",
+        "type": "invalid_request",
+        "param": "link_to_id",
+        "message": "link_to_id is not a valid token, it should be a non-expired RC id_token",
+        "retryable": false
         }
         """
 

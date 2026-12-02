@@ -51,14 +51,14 @@ class DiagnosticsFileHandlerTests: TestCase {
         let content = DiagnosticsEvent(name: .customerInfoVerificationResult,
                                        properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
                                        timestamp: Date(),
-                                       appSessionId: UUID())
+                                       diagnosticsSessionId: UUID())
 
-        var entries = await self.handler.getEntries()
+        var entries = await self.handler.getEntries().events
         expect(entries.count).to(equal(0))
 
         await self.handler.appendEvent(diagnosticsEvent: content)
 
-        entries = await self.handler.getEntries()
+        entries = await self.handler.getEntries().events
         let encodedContent = try content.encodeAndDecode()
         expect(entries.count).to(equal(1))
         expect(entries[0]).to(equal(encodedContent))
@@ -72,15 +72,15 @@ class DiagnosticsFileHandlerTests: TestCase {
         await self.handler.appendEvent(diagnosticsEvent: Self.sampleEvent())
         await self.handler.appendEvent(diagnosticsEvent: Self.sampleEvent())
 
-        var entries = await self.handler.getEntries()
+        var entries = await self.handler.getEntries().events
         expect(entries.count).to(equal(4))
 
         await self.handler.cleanSentDiagnostics(diagnosticsSentCount: 2)
-        entries = await self.handler.getEntries()
+        entries = await self.handler.getEntries().events
         expect(entries.count).to(equal(2))
 
         await self.handler.cleanSentDiagnostics(diagnosticsSentCount: 2)
-        entries = await self.handler.getEntries()
+        entries = await self.handler.getEntries().events
         expect(entries.count).to(equal(0))
     }
 
@@ -94,15 +94,15 @@ class DiagnosticsFileHandlerTests: TestCase {
                                         name: .customerInfoVerificationResult,
                                         properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
                                         timestamp: Date(millisecondsSince1970: 1712235359000),
-                                        appSessionId: UUID(uuidString: "4FAF3FE9-F239-4CC1-BB07-C3320BA40BCF")!)
+                                        diagnosticsSessionId: UUID(uuidString: "4FAF3FE9-F239-4CC1-BB07-C3320BA40BCF")!)
 
         let content2 = DiagnosticsEvent(id: UUID(uuidString: "FD06888D-DEA6-43C5-A36A-A1E06F2D6A42")!,
                                         name: .customerInfoVerificationResult,
                                         properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
                                         timestamp: Date(millisecondsSince1970: 1712238959000),
-                                        appSessionId: UUID(uuidString: "4FAF3FE9-F239-4CC1-BB07-C3320BA40BCF")!)
+                                        diagnosticsSessionId: UUID(uuidString: "4FAF3FE9-F239-4CC1-BB07-C3320BA40BCF")!)
 
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         expect(entries[0]).to(equal(content1))
         expect(entries[1]).to(equal(content2))
     }
@@ -125,7 +125,7 @@ class DiagnosticsFileHandlerTests: TestCase {
     // MARK: - isDiagnosticsFileTooBig
 
     func testDiagnosticsFileIsNotTooBigIfEmpty() async {
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         expect(entries).to(beEmpty())
 
         let result = await self.handler.isDiagnosticsFileTooBig()
@@ -227,18 +227,65 @@ class DiagnosticsFileHandlerTests: TestCase {
                                         name: .customerInfoVerificationResult,
                                         properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
                                         timestamp: Date(millisecondsSince1970: 1712235359000),
-                                        appSessionId: UUID(uuidString: "4FAF3FE9-F239-4CC1-BB07-C3320BA40BCF")!)
+                                        diagnosticsSessionId: UUID(uuidString: "4FAF3FE9-F239-4CC1-BB07-C3320BA40BCF")!)
 
         let content2 = DiagnosticsEvent(id: UUID(uuidString: "FD06888D-DEA6-43C5-A36A-A1E06F2D6A42")!,
                                         name: .customerInfoVerificationResult,
                                         properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
                                         timestamp: Date(millisecondsSince1970: 1712238959000),
-                                        appSessionId: UUID(uuidString: "4FAF3FE9-F239-4CC1-BB07-C3320BA40BCF")!)
+                                        diagnosticsSessionId: UUID(uuidString: "4FAF3FE9-F239-4CC1-BB07-C3320BA40BCF")!)
 
-        let entries = await self.handler.getEntries()
-        expect(entries[0]).to(beNil())
-        expect(entries[1]).to(equal(content1))
-        expect(entries[2]).to(equal(content2))
+        let batch = await self.handler.getEntries()
+        expect(batch.events) == [content1, content2]
+        expect(batch.consumedLineCount) == 3
+    }
+
+    func testGetEntriesWithOnlyInvalidLines() async throws {
+        try await self.fileHandler.append(line: Self.invalidEntryLine)
+        try await self.fileHandler.append(line: Self.invalidEntryLine)
+
+        let batch = await self.handler.getEntries()
+        expect(batch.events).to(beEmpty())
+        expect(batch.consumedLineCount) == 2
+    }
+
+    func testGetEntriesCountsEmptyLines() async throws {
+        try await self.fileHandler.append(line: Self.line1)
+        try await self.fileHandler.append(line: "")
+        try await self.fileHandler.append(line: Self.line2)
+
+        let batch = await self.handler.getEntries()
+        expect(batch.events).to(haveCount(2))
+        expect(batch.consumedLineCount) == 3
+    }
+
+    func testGetEntriesReadsEventWithLineSeparatorsAsOneLine() async throws {
+        let properties = DiagnosticsEvent.Properties(verificationResult: "FAILED\u{2028}\u{0085}")
+        let event = DiagnosticsEvent(name: .customerInfoVerificationResult,
+                                     properties: properties,
+                                     timestamp: Date(),
+                                     diagnosticsSessionId: UUID())
+        await self.handler.appendEvent(diagnosticsEvent: event)
+
+        let batch = await self.handler.getEntries()
+        expect(batch.events) == [try event.encodeAndDecode()]
+        expect(batch.consumedLineCount) == 1
+    }
+
+    func testCleanSentDiagnosticsAfterEventWithLineSeparatorKeepsEventAppendedAfterRead() async throws {
+        let event = DiagnosticsEvent(name: .customerInfoVerificationResult,
+                                     properties: DiagnosticsEvent.Properties(verificationResult: "FAILED\u{2028}"),
+                                     timestamp: Date(),
+                                     diagnosticsSessionId: UUID())
+        let nextEvent = Self.sampleEvent()
+        await self.handler.appendEvent(diagnosticsEvent: event)
+
+        let batch = await self.handler.getEntries()
+        await self.handler.appendEvent(diagnosticsEvent: nextEvent)
+        await self.handler.cleanSentDiagnostics(diagnosticsSentCount: batch.consumedLineCount)
+
+        let remainingEvents = await self.handler.getEntries().events
+        expect(remainingEvents) == [try nextEvent.encodeAndDecode()]
     }
 
     // MARK: - FileHandler throwing errors
@@ -304,7 +351,7 @@ private extension DiagnosticsFileHandlerTests {
         return DiagnosticsEvent(name: .httpRequestPerformed,
                                 properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
                                 timestamp: Date(),
-                                appSessionId: UUID())
+                                diagnosticsSessionId: UUID())
     }
 
 }
@@ -426,7 +473,7 @@ class DiagnosticsFileOldFileDeletionTests: TestCase {
         return DiagnosticsEvent(name: .httpRequestPerformed,
                                 properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
                                 timestamp: Date(),
-                                appSessionId: UUID())
+                                diagnosticsSessionId: UUID())
     }
 }
 

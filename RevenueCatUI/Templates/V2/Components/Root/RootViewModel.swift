@@ -56,12 +56,14 @@ class RootViewModel {
         }
     }
 
-    var shouldOverlayHeader: Bool {
-        guard let headerViewModel else {
-            return false
-        }
+    /// The full-width media the body starts with, if any.
+    var bodyHeroMediaIdentifier: ObjectIdentifier? {
+        guard self.firstItemIsFullWidthMedia else { return nil }
+        return self.stackViewModel.viewModels.first?.firstNativeMediaIdentifier
+    }
 
-        return headerViewModel.firstItemIgnoresSafeArea || self.firstItemIsFullWidthMedia
+    var shouldOverlayHeader: Bool {
+        self.headerViewModel != nil && self.firstItemIsFullWidthMedia
     }
 
 }

@@ -65,15 +65,21 @@ public extension Attribution {
      * Enable automatic collection of AdServices attribution token.
      */
     @objc func enableAdServicesAttributionTokenCollection() {
-        self.automaticAdServicesAttributionTokenCollection = true
-
-        self.postAdServicesTokenOncePerInstallIfNeeded()
+        self.enableAdServicesAttributionTokenCollection(completion: nil)
     }
 
-    internal func postAdServicesTokenOncePerInstallIfNeeded() {
+    internal func enableAdServicesAttributionTokenCollection(completion: ((Error?) -> Void)?) {
+        self.automaticAdServicesAttributionTokenCollection = true
+
+        self.postAdServicesTokenOncePerInstallIfNeeded(completion: completion)
+    }
+
+    internal func postAdServicesTokenOncePerInstallIfNeeded(completion: ((Error?) -> Void)? = nil) {
         if self.automaticAdServicesAttributionTokenCollection,
            self.automaticAdServicesTokenPostingEnabled {
-            self.attributionPoster.postAdServicesTokenOncePerInstallIfNeeded()
+            self.attributionPoster.postAdServicesTokenOncePerInstallIfNeeded(completion: completion)
+        } else {
+            completion?(nil)
         }
     }
 
@@ -86,13 +92,57 @@ public extension Attribution {
 
 #if !CUSTOM_ENTITLEMENTS_COMPUTATION
 
+extension CustomerInfo {
+
+    /// A subscriber attribute value
+    ///
+    /// For more information, refer [to our guide](https://docs.revenuecat.com/docs/subscriber-attributes).
+    @_spi(Internal)
+    @objc(RCCustomerAttribute) public final class Attribute: NSObject {
+
+        private let attribute: SubscriberAttribute
+
+        /// The key for this attribute.
+        ///
+        /// Attribute keys that begin with `$` indicate reserved names used by RevenueCat
+        @objc public var key: String { attribute.key }
+
+        /// The value for this attribute.
+        @objc public var value: String { attribute.value }
+
+        /// The last time this value was modified
+        @objc public var lastUpdatedDate: Date { attribute.setTime }
+
+        fileprivate init(attribute: SubscriberAttribute) {
+            self.attribute = attribute
+        }
+
+    }
+}
+
 public extension Attribution {
+
+    /// Retrieve all subscriber attributes for the current user.
+    ///
+    /// Typically, this only returns attributes that have been modified locally on the device.
+    /// If the current has been authenticated using IAM, then this returns all readable attributes
+    /// specified on the user's customer profile.
+    @_spi(Internal)
+    @objc var attributesForCurrentUser: [CustomerInfo.Attribute] {
+        let attributes = self.subscriberAttributesManager.localStoredAttributes(for: appUserID)
+        return attributes.values.compactMap { attr in
+            if attr.value.isEmpty { return nil }
+            return CustomerInfo.Attribute(attribute: attr)
+        }
+    }
 
     /**
      * Automatically collect subscriber attributes associated with the device identifiers
      * - `$idfa`
      * - `$idfv`
      * - `$ip`
+     *
+     * This collects them regardless of the configured ``DeviceIdentifierCollectionMode``.
      */
     @objc func collectDeviceIdentifiers() {
         self.subscriberAttributesManager.collectDeviceIdentifiers(forAppUserID: appUserID)
@@ -336,6 +386,20 @@ public extension Attribution {
      */
     @objc func setSolarEngineVisitorId(_ solarEngineVisitorId: String?) {
         self.subscriberAttributesManager.setSolarEngineVisitorId(solarEngineVisitorId, appUserID: appUserID)
+    }
+
+    /**
+     * Subscriber attribute associated with the Singular Device ID (SDID) for the user.
+     * Required for the RevenueCat Singular integration when using Singular's Event Endpoint V2.
+     *
+     *
+     * #### Related Articles
+     * - [Singular RevenueCat Integration](https://docs.revenuecat.com/docs/singular)
+     *
+     * - Parameter singularDeviceID: Empty String or `nil` will delete the subscriber attribute.
+     */
+    @objc func setSingularDeviceID(_ singularDeviceID: String?) {
+        self.subscriberAttributesManager.setSingularDeviceID(singularDeviceID, appUserID: appUserID)
     }
 
     /**

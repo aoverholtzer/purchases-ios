@@ -40,9 +40,11 @@ actor MockEventsManager: EventsManagerType {
     }
 
     var trackedEvents: [FeatureEvent] = []
+    var trackedEventPriorities: [TaskPriority] = []
 
     func track(featureEvent: FeatureEvent) async {
         self.trackedEvents.append(featureEvent)
+        self.trackedEventPriorities.append(Task.currentPriority)
     }
 
     var invokedFlushFeatureEvents = false
@@ -55,8 +57,10 @@ actor MockEventsManager: EventsManagerType {
     }
 
     var trackedAdEvents: [AdEvent] = []
+    nonisolated let beforeTrackingAdEvent = Atomic<(@Sendable () async -> Void)?>(nil)
 
     func track(adEvent: AdEvent) async {
+        await self.beforeTrackingAdEvent.value?()
         self.trackedAdEvents.append(adEvent)
     }
 

@@ -57,6 +57,12 @@ import Foundation
     /// For entitlements granted via the Galaxy Store.
     @objc(RCGalaxy) case galaxy = 11
 
+    /// For entitlements granted via Roku.
+    @objc(RCRoku) case roku = 12
+
+    /// For entitlements granted via PayPal.
+    @objc(RCPayPal) case payPal = 13
+
 }
 
 extension Store: CaseIterable {}
@@ -76,7 +82,7 @@ extension Store: DefaultValueProvider {
     /// If the entitlement is not under an introductory or trial period.
     @objc(RCNormal) case normal = 0
 
-    /// If the entitlement is under a introductory price period.
+    /// If the entitlement is under an introductory price period.
     @objc(RCIntro) case intro = 1
 
     /// If the entitlement is under a trial period.
@@ -249,11 +255,15 @@ extension PeriodType: DefaultValueProvider {
         subscription: CustomerInfoResponse.Subscription,
         sandboxEnvironmentDetector: SandboxEnvironmentDetector,
         verification: VerificationResult,
-        requestDate: Date
+        requestDate: Date,
+        dateProvider: DateProvider
     ) {
         self.contents = .init(
             identifier: identifier,
-            isActive: CustomerInfo.isDateActive(expirationDate: entitlement.expiresDate, for: requestDate),
+            isActive: CustomerInfo.isDateActive(expirationDate: entitlement.expiresDate,
+                                                for: requestDate,
+                                                store: subscription.store,
+                                                dateProvider: dateProvider),
             willRenew: Self.willRenewWithExpirationDate(expirationDate: subscription.expiresDate,
                                                         store: subscription.store,
                                                         unsubscribeDetectedAt: subscription.unsubscribeDetectedAt,

@@ -25,10 +25,7 @@ protocol PaywallCacheWarmingType: Sendable {
     func clearEligibilityCache() async
 
     @available(iOS 15.0, macOS 12.0, watchOS 8.0, tvOS 15.0, *)
-    func warmUpPaywallImagesCache(offerings: Offerings) async
-
-    @available(iOS 15.0, macOS 12.0, watchOS 8.0, tvOS 15.0, *)
-    func warmUpPaywallVideosCache(offerings: Offerings) async
+    func warmUpPaywallAssetsCache(offerings: Offerings) async
 
     @available(iOS 15.0, macOS 12.0, watchOS 8.0, tvOS 15.0, *)
     func warmUpPaywallFontsCache(offerings: Offerings) async
@@ -45,7 +42,17 @@ protocol PaywallCacheWarmingType: Sendable {
     func triggerFontDownloadIfNeeded(fontsConfig: UIConfig.FontsConfig) async
 
 #endif
+
 }
+
+protocol PaywallAssetRepository: FileRepositoryType {
+
+    func getCachedFileURL(for url: URL, withChecksum checksum: Checksum?) -> URL?
+
+}
+
+@available(iOS 15.0, macOS 12.0, watchOS 8.0, tvOS 15.0, *)
+extension FileRepository: PaywallAssetRepository {}
 
 protocol PaywallFontManagerType: Sendable {
 
@@ -61,22 +68,28 @@ actor PaywallCacheWarming: PaywallCacheWarmingType {
 
     private let introEligibiltyChecker: TrialOrIntroPriceEligibilityCheckerType
     private let fontsManager: PaywallFontManagerType
-    private let fileRepository: FileRepositoryType
+    private let fileRepository: PaywallAssetRepository
+    private let preferredLocalesProvider: @Sendable () -> [String]
 
     private var warmedEligibilityProductIdentifiers: Set<String> = []
-    private var hasLoadedImages = false
-    private var hasLoadedVideos = false
-    private var workflowIDsWithAssetPrewarmingStarted: Set<String> = []
+    private var pendingCurrentOfferingProductIdentifiers: Set<String> = []
+    private var pendingEligibilityProductIdentifiers: Set<String> = []
+    private var eligibilityWarmupTask: Task<Void, Never>?
+    private var hasStartedPaywallAssetPrewarming = false
+    private var assetPrewarmingLocalesByWorkflowID: [String: Set<[String]>] = [:]
+    private var workflowFontAssetsWithPrewarmingAttempted: Set<DownloadableFont> = []
     private var ongoingFontDownloads: [URL: Task<Void, Never>] = [:]
 
     init(
         introEligibiltyChecker: TrialOrIntroPriceEligibilityCheckerType,
         fontsManager: PaywallFontManagerType = DefaultPaywallFontsManager(session: PaywallCacheWarming.downloadSession),
-        fileRepository: FileRepositoryType = FileRepository.shared
+        fileRepository: PaywallAssetRepository = FileRepository.shared,
+        preferredLocalesProvider: @escaping @Sendable () -> [String] = { Locale.preferredLanguages }
     ) {
         self.introEligibiltyChecker = introEligibiltyChecker
         self.fontsManager = fontsManager
         self.fileRepository = fileRepository
+        self.preferredLocalesProvider = preferredLocalesProvider
     }
 
     /// Warms up the intro eligibility cache for products across all offerings.
@@ -84,24 +97,27 @@ actor PaywallCacheWarming: PaywallCacheWarmingType {
     /// To avoid penalizing the current offering's warm-up with the cost of fetching eligibility for
     /// the rest of the offerings, the work is staggered: the current offering's products are
     /// warmed up first, and only after that completes are the remaining offerings warmed up.
+    /// Overlapping calls share the running warm-up and add any new products to its pending work.
+    /// Each subsequent batch prioritizes pending current-offering products; a batch already
+    /// running is allowed to finish.
     ///
     /// Products that have already been warmed up are skipped on subsequent calls.
     /// Call ``clearEligibilityCache()`` to reset the tracking (e.g. when `CustomerInfo` changes).
     func warmUpEligibilityCache(offerings: Offerings) async {
-        let currentProducts = offerings.productIdentifiersInCurrentOffering
-            .subtracting(self.warmedEligibilityProductIdentifiers)
+        self.pendingCurrentOfferingProductIdentifiers.formUnion(
+            offerings.productIdentifiersInCurrentOffering.subtracting(self.warmedEligibilityProductIdentifiers)
+        )
+        self.pendingEligibilityProductIdentifiers.formUnion(
+            offerings.allProductIdentifiers.subtracting(self.warmedEligibilityProductIdentifiers)
+        )
 
-        if !currentProducts.isEmpty {
-            self.warmedEligibilityProductIdentifiers.formUnion(currentProducts)
-            await Self.checkEligibility(productIdentifiers: currentProducts, checker: self.introEligibiltyChecker)
-        }
-
-        let remainingProducts = offerings.allProductIdentifiers
-            .subtracting(self.warmedEligibilityProductIdentifiers)
-
-        if !remainingProducts.isEmpty {
-            self.warmedEligibilityProductIdentifiers.formUnion(remainingProducts)
-            await Self.checkEligibility(productIdentifiers: remainingProducts, checker: self.introEligibiltyChecker)
+        if let task = self.eligibilityWarmupTask {
+            Logger.debug(Strings.paywalls.joining_eligibility_cache_warmup)
+            await task.value
+        } else if !self.pendingEligibilityProductIdentifiers.isEmpty {
+            let task = Task { await self.warmUpPendingEligibility() }
+            self.eligibilityWarmupTask = task
+            await task.value
         }
     }
 
@@ -111,7 +127,35 @@ actor PaywallCacheWarming: PaywallCacheWarmingType {
     /// `CustomerInfo` changes) so that the next call to ``warmUpEligibilityCache(offerings:)``
     /// re-populates the cache.
     func clearEligibilityCache() {
+        // New warm-ups must not wait for checks started before eligibility was invalidated.
+        // The eligibility check's shared task can still finish for its existing callers.
+        self.eligibilityWarmupTask?.cancel()
+        self.eligibilityWarmupTask = nil
         self.warmedEligibilityProductIdentifiers.removeAll(keepingCapacity: false)
+        self.pendingCurrentOfferingProductIdentifiers.removeAll(keepingCapacity: false)
+        self.pendingEligibilityProductIdentifiers.removeAll(keepingCapacity: false)
+    }
+
+    private func warmUpPendingEligibility() async {
+        while !Task.isCancelled {
+            let products = self.pendingCurrentOfferingProductIdentifiers.isEmpty
+                ? self.pendingEligibilityProductIdentifiers
+                : self.pendingCurrentOfferingProductIdentifiers
+
+            guard !products.isEmpty else {
+                self.eligibilityWarmupTask = nil
+                return
+            }
+
+            await Self.checkEligibility(productIdentifiers: products, checker: self.introEligibiltyChecker)
+
+            // An invalidated warm-up must not update tracking or consume a replacement warm-up's pending work.
+            guard !Task.isCancelled else { return }
+
+            self.warmedEligibilityProductIdentifiers.formUnion(products)
+            self.pendingCurrentOfferingProductIdentifiers.subtract(products)
+            self.pendingEligibilityProductIdentifiers.subtract(products)
+        }
     }
 
     private static func checkEligibility(
@@ -119,50 +163,25 @@ actor PaywallCacheWarming: PaywallCacheWarmingType {
         checker: TrialOrIntroPriceEligibilityCheckerType
     ) async {
         Logger.debug(Strings.paywalls.warming_up_eligibility_cache(products: productIdentifiers))
-        _ = await Async.call { completion in
-            checker.checkEligibility(productIdentifiers: productIdentifiers) { result in
-                completion(result)
-            }
-        }
+        _ = await checker.checkEligibility(productIdentifiers: productIdentifiers)
     }
 
-    func warmUpPaywallImagesCache(offerings: Offerings) async {
-        guard !self.hasLoadedImages else { return }
-        self.hasLoadedImages = true
+    /// Downloads V1 paywall image assets once.
+    ///
+    /// Workflow assets and web bundles are prewarmed from decoded workflows. Assets stored in an offering's
+    /// `internalPaywallComponents` are intentionally excluded from offerings prewarming.
+    func warmUpPaywallAssetsCache(offerings: Offerings) async {
+        guard !self.hasStartedPaywallAssetPrewarming else { return }
+        // Claim this work before suspending so actor reentrancy cannot start duplicate downloads.
+        self.hasStartedPaywallAssetPrewarming = true
 
-        let imageURLs = offerings.allImagesInPaywalls
-        guard !imageURLs.isEmpty else { return }
+        let imageSources = Set(offerings.allImagesInPaywallsV1.map {
+            URLWithValidation(url: $0, checksum: nil)
+        })
 
-        Logger.verbose(Strings.paywalls.warming_up_images(imageURLs: imageURLs))
-
-        await withTaskGroup(of: Void.self) { group in
-            for url in imageURLs {
-                group.addTask { [weak self] in
-                    guard let self = self else { return }
-                    // Preferred method - load with FileRepository
-                    _ = try? await self.fileRepository.generateOrGetCachedFileURL(for: url, withChecksum: nil)
-                }
-            }
-        }
-    }
-
-    func warmUpPaywallVideosCache(offerings: Offerings) async {
-        guard !self.hasLoadedVideos else { return }
-        self.hasLoadedVideos = true
-
-        let videoURLs = offerings.allLowResVideosInPaywalls
-        guard !videoURLs.isEmpty else { return }
-
-        Logger.verbose(Strings.paywalls.warming_up_videos(videoURLs: videoURLs))
-        await withTaskGroup(of: Void.self) { group in
-            for source in videoURLs {
-                group.addTask { [weak self] in
-                    _ = try? await self?.fileRepository.generateOrGetCachedFileURL(
-                        for: source.url,
-                        withChecksum: source.checksum
-                    )
-                }
-            }
+        if !imageSources.isEmpty {
+            Logger.verbose(Strings.paywalls.warming_up_images(imageURLs: Set(imageSources.map(\.url))))
+            await self.download(imageSources)
         }
     }
 
@@ -182,11 +201,13 @@ actor PaywallCacheWarming: PaywallCacheWarmingType {
 
     /// Pre-downloads every screen's images and low-resolution videos plus downloadable `ui_config` fonts.
     ///
-    /// The workflow ID is recorded before downloads start so the presentation and background body-data paths cannot
-    /// enqueue duplicate work. Individual downloads are best-effort and do not fail workflow delivery.
+    /// The workflow ID and locale preferences are recorded before downloads start so the presentation and background
+    /// body-data paths cannot enqueue duplicate work for the same locale preferences. Individual downloads are
+    /// best-effort and do not fail workflow delivery.
     func prewarmWorkflowAssets(workflow: PublishedWorkflow, uiConfig: UIConfig) async {
-        guard !self.workflowIDsWithAssetPrewarmingStarted.contains(workflow.id) else { return }
-        self.workflowIDsWithAssetPrewarmingStarted.insert(workflow.id)
+        let preferredLocaleIdentifiers = self.preferredLocalesProvider()
+        guard self.assetPrewarmingLocalesByWorkflowID[workflow.id, default: []]
+            .insert(preferredLocaleIdentifiers).inserted else { return }
 
         // Intentionally prewarming all screens, not just those reachable from
         // `initialStepId`. This trades off potentially downloading assets for
@@ -198,26 +219,32 @@ actor PaywallCacheWarming: PaywallCacheWarmingType {
 
         Logger.verbose(Strings.paywalls.warming_up_workflow(screenCount: screens.count))
 
-        let imageURLs = Set(screens.flatMap(\.allImageURLs))
-        let videoURLs = Set(screens.flatMap(\.allLowResVideoUrls))
+        let preferredLocales = preferredLocaleIdentifiers.map(Locale.init(identifier:))
+        let screenAssets = screens.map { $0.localizedCacheAssets(preferredLocales: preferredLocales) }
+        let images = Set(screenAssets.flatMap(\.images))
+        let alternatives = Set(images.compactMap(\.cachedAlternativeURL))
+        let cachedAlternatives = alternatives.filter {
+            self.fileRepository.getCachedFileURL(for: $0, withChecksum: nil) != nil
+        }
+        let imageURLs = Set(images.flatMap { $0.imageSourcesToDownload(isCached: cachedAlternatives.contains) })
+        let videoURLs = Set(screenAssets.flatMap(\.videoSourcesToDownload))
         #if !os(tvOS)
-        let fonts = uiConfig.app.allDownloadableFonts
+        let fonts = uiConfig.app.allDownloadableFonts.filter {
+            // Background prewarming is best-effort once per shared font asset. Presentation-time font loading
+            // bypasses this set, so a failed prewarm can still be retried when the font is actually needed.
+            self.workflowFontAssetsWithPrewarmingAttempted.insert($0).inserted
+        }
         #endif
 
         await withTaskGroup(of: Void.self) { group in
-            for url in imageURLs {
+            for source in imageURLs {
                 group.addTask { [weak self] in
-                    guard let self = self else { return }
-                    _ = try? await self.fileRepository.generateOrGetCachedFileURL(for: url, withChecksum: nil)
+                    await self?.download(source)
                 }
             }
             for source in videoURLs {
                 group.addTask { [weak self] in
-                    guard let self = self else { return }
-                    _ = try? await self.fileRepository.generateOrGetCachedFileURL(
-                        for: source.url,
-                        withChecksum: source.checksum
-                    )
+                    await self?.download(source)
                 }
             }
             #if !os(tvOS)
@@ -232,7 +259,25 @@ actor PaywallCacheWarming: PaywallCacheWarmingType {
     }
 
     func hasStartedWorkflowAssetPrewarming(for workflowID: String) async -> Bool {
-        return self.workflowIDsWithAssetPrewarmingStarted.contains(workflowID)
+        return self.assetPrewarmingLocalesByWorkflowID[workflowID]?
+            .contains(self.preferredLocalesProvider()) ?? false
+    }
+
+    private func download(_ sources: Set<URLWithValidation>) async {
+        await withTaskGroup(of: Void.self) { group in
+            for source in sources {
+                group.addTask { [weak self] in
+                    await self?.download(source)
+                }
+            }
+        }
+    }
+
+    private func download(_ source: URLWithValidation) async {
+        _ = try? await self.fileRepository.generateOrGetCachedFileURL(
+            for: source.url,
+            withChecksum: source.checksum
+        )
     }
 
 #if !os(tvOS)
@@ -244,7 +289,6 @@ actor PaywallCacheWarming: PaywallCacheWarmingType {
     }
 
 #endif
-
     private func installFont(from font: DownloadableFont) async {
         if let existingTask = ongoingFontDownloads[font.url] {
             // Already downloading, await the existing task.
@@ -272,6 +316,41 @@ actor PaywallCacheWarming: PaywallCacheWarmingType {
         ongoingFontDownloads[font.url] = task
         await task.value
         ongoingFontDownloads[font.url] = nil
+    }
+
+}
+
+@available(iOS 15.0, macOS 12.0, watchOS 8.0, tvOS 15.0, *)
+struct CacheAssetCollection {
+    let images: [Media]
+    let videos: [Media]
+    let webBundles: [URLWithValidation]
+
+    struct Media: Hashable {
+        let highResURL: URLWithValidation
+        let lowResURL: URLWithValidation?
+        let cachedAlternativeURL: URL?
+        let rendersSynchronously: Bool
+
+        func imageSourcesToDownload(isCached: (URL) -> Bool) -> [URLWithValidation] {
+            guard let lowResURL else { return [self.highResURL] }
+            let needsPlaceholder = self.cachedAlternativeURL.map(isCached) != true
+            var sources = needsPlaceholder ? [lowResURL] : []
+            if self.rendersSynchronously { sources.append(self.highResURL) }
+            return sources
+        }
+    }
+}
+
+@available(iOS 15.0, macOS 12.0, watchOS 8.0, tvOS 15.0, *)
+extension CacheAssetCollection {
+
+    var imageSourcesToDownload: [URLWithValidation] {
+        return self.images.flatMap { $0.imageSourcesToDownload { _ in false } }
+    }
+
+    var videoSourcesToDownload: [URLWithValidation] {
+        return self.videos.compactMap(\.lowResURL)
     }
 
 }
@@ -341,17 +420,6 @@ private extension Offerings {
         )
     }
 
-    var allLowResVideosInPaywalls: Set<URLWithValidation> {
-        return .init(
-            self
-                .all
-                .values
-                .lazy
-                .compactMap(\.internalPaywallComponents)
-                .flatMap(\.data.allLowResVideoUrls)
-        )
-    }
-
 #if !os(tvOS) // For Paywalls V2
 
     var allFontsInPaywallsNamed: [DownloadableFont] {
@@ -367,22 +435,7 @@ private extension Offerings {
     }
 
 #endif
-
-    #if !os(tvOS) // For Paywalls V2
-
-    var allImagesInPaywalls: Set<URL> {
-        return self.allImagesInPaywallsV1 + self.allImagesInPaywallsV2
-    }
-
-    #else
-
-    var allImagesInPaywalls: Set<URL> {
-        return self.allImagesInPaywallsV1
-    }
-
-    #endif
-
-    private var allImagesInPaywallsV1: Set<URL> {
+    var allImagesInPaywallsV1: Set<URL> {
         return .init(
             self
                 .offeringsToPreWarm
@@ -391,25 +444,6 @@ private extension Offerings {
                 .flatMap(\.allImageURLs)
         )
     }
-
-    #if !os(tvOS) // For Paywalls V2
-
-    private var allImagesInPaywallsV2: Set<URL> {
-        // Attempting to warm up all low res images for all offerings for Paywalls V2.
-        // Paywalls V2 paywall are explicitly published so anything that
-        // is here is intended to be displayed.
-        // Also only prewarming low res urls
-        return .init(
-            self
-                .all
-                .values
-                .lazy
-                .compactMap(\.internalPaywallComponents)
-                .flatMap(\.data.allImageURLs)
-        )
-    }
-
-    #endif
 
 }
 
@@ -425,7 +459,7 @@ private extension PaywallData.Configuration.Images {
 }
 
 /// Business logic object to easily manage the download of fonts.
-struct DownloadableFont: Sendable {
+struct DownloadableFont: Sendable, Hashable {
 
     /// The font name.
     let name: String

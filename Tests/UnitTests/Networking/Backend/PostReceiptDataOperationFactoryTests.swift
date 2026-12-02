@@ -31,18 +31,116 @@ class PostReceiptDataOperationFactoryTests: TestCase {
             storeKitVersion: .default,
             apiKey: "test_key",
             responseVerificationMode: .disabled,
+            deviceIdentifierCollectionMode: .automatic,
             isAppBackgrounded: false,
             preferredLocalesProvider: .mock()
         )
         let httpClient = MockHTTPClient(
             systemInfo: systemInfo,
             eTagManager: MockETagManager(),
+            tokenManager: MockTokenManager(),
             diagnosticsTracker: nil
         )
         return NetworkOperation.UserSpecificConfiguration(
             httpClient: httpClient,
             appUserID: self.appUserID
         )
+    }
+
+    func testEncodesPresentedCheckpointIdentifierAndTraceID() throws {
+        let context = PresentedOfferingContext(offeringIdentifier: "offering")
+            .withCheckpointIdentifier("checkout", traceID: "trace")
+        let postData = PostReceiptDataOperation.PostData(
+            transactionData: .init(presentedOfferingContext: context, unsyncedAttributes: nil, storeCountry: nil),
+            postReceiptSource: .init(isRestore: false, initiationSource: .purchase),
+            appUserID: self.appUserID,
+            productData: nil,
+            receipt: self.receipt,
+            observerMode: false,
+            purchaseCompletedBy: .revenueCat,
+            testReceiptIdentifier: nil,
+            appTransaction: nil,
+            transactionId: nil,
+            containsAttributionData: false
+        )
+
+        let data = try JSONEncoder.default.encode(postData)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+
+        expect(body["presented_checkpoint_identifier"] as? String) == "checkout"
+        expect(body["presented_trace_id"] as? String) == "trace"
+    }
+
+    func testOmitsPresentedCheckpointIdentifierAndTraceIDWhenAbsent() throws {
+        let postData = PostReceiptDataOperation.PostData(
+            transactionData: .init(
+                presentedOfferingContext: .init(offeringIdentifier: "offering"),
+                unsyncedAttributes: nil,
+                storeCountry: nil
+            ),
+            postReceiptSource: .init(isRestore: false, initiationSource: .purchase),
+            appUserID: self.appUserID,
+            productData: nil,
+            receipt: self.receipt,
+            observerMode: false,
+            purchaseCompletedBy: .revenueCat,
+            testReceiptIdentifier: nil,
+            appTransaction: nil,
+            transactionId: nil,
+            containsAttributionData: false
+        )
+
+        let data = try JSONEncoder.default.encode(postData)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+
+        expect(body.keys).toNot(contain("presented_checkpoint_identifier"))
+        expect(body.keys).toNot(contain("presented_trace_id"))
+    }
+
+    func testCacheKeyDiffersForPresentedCheckpointIdentifierAndTraceID() {
+        let config = self.createConfig()
+        let postData: (String, String?) -> PostReceiptDataOperation.PostData = { checkpointIdentifier, traceID in
+            let context = PresentedOfferingContext(offeringIdentifier: "offering")
+                .withCheckpointIdentifier(checkpointIdentifier, traceID: traceID)
+            return PostReceiptDataOperation.PostData(
+                transactionData: .init(
+                    presentedOfferingContext: context,
+                    unsyncedAttributes: nil,
+                    storeCountry: nil
+                ),
+                postReceiptSource: .init(isRestore: false, initiationSource: .purchase),
+                appUserID: self.appUserID,
+                productData: nil,
+                receipt: self.receipt,
+                observerMode: false,
+                purchaseCompletedBy: .revenueCat,
+                testReceiptIdentifier: nil,
+                appTransaction: nil,
+                transactionId: nil,
+                containsAttributionData: false
+            )
+        }
+        let factoryA = PostReceiptDataOperation.createFactory(
+            configuration: config,
+            postData: postData("checkout_a", nil),
+            customerInfoCallbackCache: CallbackCache<CustomerInfoCallback>(),
+            offlineCustomerInfoCreator: nil
+        )
+        let factoryC = PostReceiptDataOperation.createFactory(
+            configuration: config,
+            postData: postData("checkout_c", nil),
+            customerInfoCallbackCache: CallbackCache<CustomerInfoCallback>(),
+            offlineCustomerInfoCreator: nil
+        )
+        let factoryTraced = PostReceiptDataOperation.createFactory(
+            configuration: config,
+            postData: postData("checkout_a", "trace"),
+            customerInfoCallbackCache: CallbackCache<CustomerInfoCallback>(),
+            offlineCustomerInfoCreator: nil
+        )
+
+        expect(factoryA.cacheKey) != factoryC.cacheKey
+        expect(factoryA.cacheKey) != factoryTraced.cacheKey
     }
 
     func testCacheKeyStabilityWhenOnlyAttributeTimestampChanges() {
@@ -485,6 +583,63 @@ class PostReceiptDataOperationFactoryTests: TestCase {
         let paywall = try XCTUnwrap(json["paywall"] as? [String: Any])
         expect(paywall["workflow_id"]).to(beNil())
         expect(paywall["step_id"]).to(beNil())
+    }
+
+    func testTraceIdIsSentInsideTheNestedPaywallObject() throws {
+        let json = try self.encodedBody(forPaywall: Self.paywallData(traceId: "trace-456"))
+
+        let paywall = try XCTUnwrap(json["paywall"] as? [String: Any])
+        expect(paywall["trace_id"] as? String) == "trace-456"
+        expect(json["trace_id"]).to(beNil())
+        expect(json["presented_trace_id"]).to(beNil())
+    }
+
+    func testTraceIdIsOmittedWhenThePaywallHasNone() throws {
+        let json = try self.encodedBody(forPaywall: Self.paywallData(traceId: nil))
+
+        let paywall = try XCTUnwrap(json["paywall"] as? [String: Any])
+        expect(paywall.keys.contains("trace_id")) == false
+    }
+
+    private static func paywallData(traceId: String?) -> PaywallEvent.Data {
+        return .init(
+            paywallIdentifier: "paywall-abc",
+            offeringIdentifier: "offering-1",
+            paywallRevision: 1,
+            sessionID: UUID(),
+            displayMode: .fullScreen,
+            localeIdentifier: "en_US",
+            darkMode: false,
+            workflowId: "workflow-xyz",
+            stepId: "step-123",
+            traceId: traceId
+        )
+    }
+
+    private func encodedBody(forPaywall paywallData: PaywallEvent.Data) throws -> [String: Any] {
+        let transactionData = PurchasedTransactionData(
+            presentedOfferingContext: nil,
+            presentedPaywall: .impression(.init(), paywallData),
+            unsyncedAttributes: nil,
+            storeCountry: nil
+        )
+
+        let postData = PostReceiptDataOperation.PostData(
+            transactionData: transactionData,
+            postReceiptSource: .init(isRestore: false, initiationSource: .purchase),
+            appUserID: self.appUserID,
+            productData: nil,
+            receipt: self.receipt,
+            observerMode: false,
+            purchaseCompletedBy: .revenueCat,
+            testReceiptIdentifier: nil,
+            appTransaction: nil,
+            transactionId: nil,
+            containsAttributionData: false
+        )
+
+        let data = try JSONEncoder.default.encode(postData)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
     func testPresentedWorkflowIdAndStepIdAreAbsentWhenNoPaywall() throws {

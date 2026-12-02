@@ -26,6 +26,7 @@
     "body" : {
       "events" : [
         {
+          "app_session_id" : "83164C05-2BDC-4807-8918-A4105F727DEB",
           "app_user_id" : "user",
           "dark_mode" : true,
           "display_mode" : "full_screen",
@@ -35,6 +36,7 @@
           "paywall_id" : "test_paywall_id_1",
           "paywall_revision" : 5,
           "presented_offering_context" : {
+            "paywall_id" : "test_paywall_id_1",
             "placement_identifier" : "home_banner",
             "targeting_revision" : 3,
             "targeting_rule_id" : "rule_abc123"

@@ -3,6 +3,7 @@
   "offerings" : [
     {
       "description" : "standard set of packages",
+      "has_paywall_components" : true,
       "identifier" : "default",
       "metadata" : {
         "dontdeletethis" : "useforintegrationtesting",
@@ -18,1497 +19,11 @@
           "platform_product_identifier" : "com.revenuecat.loadShedder.monthly"
         }
       ],
-      "paywall" : null,
-      "paywall_components" : {
-        "asset_base_url" : "https://assets.pawwalls.com",
-        "automatically_scale_font_size" : true,
-        "components_config" : {
-          "base" : {
-            "background" : {
-              "type" : "color",
-              "value" : {
-                "light" : {
-                  "degrees" : 0,
-                  "points" : [
-                    {
-                      "color" : "#c1e3e0ff",
-                      "percent" : 0
-                    },
-                    {
-                      "color" : "#ffffffff",
-                      "percent" : 52
-                    }
-                  ],
-                  "type" : "linear"
-                }
-              }
-            },
-            "stack" : {
-              "components" : [
-                {
-                  "components" : [
-                    {
-                      "components" : [
-                        {
-                          "color" : {
-                            "light" : {
-                              "type" : "hex",
-                              "value" : "#000000"
-                            }
-                          },
-                          "font_size" : 32,
-                          "font_weight" : "regular",
-                          "font_weight_int" : 400,
-                          "horizontal_alignment" : "leading",
-                          "margin" : {
-                            "bottom" : 0,
-                            "leading" : 0,
-                            "top" : 0,
-                            "trailing" : 0
-                          },
-                          "name" : "",
-                          "padding" : {
-                            "bottom" : 0,
-                            "leading" : 0,
-                            "top" : 0,
-                            "trailing" : 0
-                          },
-                          "size" : {
-                            "height" : {
-                              "type" : "fit"
-                            },
-                            "width" : {
-                              "type" : "fit"
-                            }
-                          },
-                          "text_lid" : "LpG-1OsWhB",
-                          "type" : "text"
-                        }
-                      ],
-                      "dimension" : {
-                        "alignment" : "center",
-                        "distribution" : "space_between",
-                        "type" : "vertical"
-                      },
-                      "margin" : {
-                        "bottom" : 0,
-                        "leading" : 24,
-                        "top" : 0,
-                        "trailing" : 24
-                      },
-                      "name" : "",
-                      "padding" : {
-                        "bottom" : 0,
-                        "leading" : 0,
-                        "top" : 0,
-                        "trailing" : 0
-                      },
-                      "shape" : {
-                        "corners" : {
-                          "bottom_leading" : 0,
-                          "bottom_trailing" : 0,
-                          "top_leading" : 0,
-                          "top_trailing" : 0
-                        },
-                        "type" : "rectangle"
-                      },
-                      "size" : {
-                        "height" : {
-                          "type" : "fit"
-                        },
-                        "width" : {
-                          "type" : "fill"
-                        }
-                      },
-                      "spacing" : 0,
-                      "type" : "stack"
-                    },
-                    {
-                      "components" : [
-                        {
-                          "action" : {
-                            "type" : "navigate_back"
-                          },
-                          "id" : "68b5fP9Fpd",
-                          "name" : "",
-                          "stack" : {
-                            "components" : [
-                              {
-                                "base_url" : "https://icons.pawwalls.com/icons",
-                                "color" : {
-                                  "light" : {
-                                    "type" : "hex",
-                                    "value" : "#ffffffff"
-                                  }
-                                },
-                                "formats" : {
-                                  "heic" : "x.heic",
-                                  "png" : "x.png",
-                                  "svg" : "x.svg",
-                                  "webp" : "x.webp"
-                                },
-                                "icon_background" : {
-                                  "color" : {
-                                    "light" : {
-                                      "type" : "hex",
-                                      "value" : "#0e0e0e4d"
-                                    }
-                                  },
-                                  "shape" : {
-                                    "type" : "circle"
-                                  }
-                                },
-                                "icon_name" : "x",
-                                "margin" : {
-                                  "bottom" : 0,
-                                  "leading" : 0,
-                                  "top" : 0,
-                                  "trailing" : 0
-                                },
-                                "padding" : {
-                                  "bottom" : 4,
-                                  "leading" : 4,
-                                  "top" : 4,
-                                  "trailing" : 4
-                                },
-                                "size" : {
-                                  "height" : {
-                                    "type" : "fixed",
-                                    "value" : 24
-                                  },
-                                  "width" : {
-                                    "type" : "fixed",
-                                    "value" : 24
-                                  }
-                                },
-                                "type" : "icon"
-                              }
-                            ],
-                            "dimension" : {
-                              "alignment" : "leading",
-                              "distribution" : "space_between",
-                              "type" : "vertical"
-                            },
-                            "margin" : {
-                              "bottom" : 0,
-                              "leading" : 0,
-                              "top" : 0,
-                              "trailing" : 0
-                            },
-                            "name" : "",
-                            "padding" : {
-                              "bottom" : 4,
-                              "leading" : 4,
-                              "top" : 4,
-                              "trailing" : 4
-                            },
-                            "size" : {
-                              "height" : {
-                                "type" : "fit"
-                              },
-                              "width" : {
-                                "type" : "fit"
-                              }
-                            },
-                            "spacing" : 0,
-                            "type" : "stack"
-                          },
-                          "type" : "button"
-                        }
-                      ],
-                      "dimension" : {
-                        "alignment" : "trailing",
-                        "type" : "zlayer"
-                      },
-                      "margin" : {
-                        "bottom" : 0,
-                        "leading" : 24,
-                        "top" : 24,
-                        "trailing" : 24
-                      },
-                      "name" : "",
-                      "padding" : {
-                        "bottom" : 0,
-                        "leading" : 0,
-                        "top" : 0,
-                        "trailing" : 0
-                      },
-                      "shape" : {
-                        "corners" : {
-                          "bottom_leading" : 0,
-                          "bottom_trailing" : 0,
-                          "top_leading" : 0,
-                          "top_trailing" : 0
-                        },
-                        "type" : "rectangle"
-                      },
-                      "size" : {
-                        "height" : {
-                          "type" : "fit"
-                        },
-                        "width" : {
-                          "type" : "fill"
-                        }
-                      },
-                      "spacing" : 0,
-                      "type" : "stack"
-                    }
-                  ],
-                  "dimension" : {
-                    "alignment" : "center",
-                    "type" : "zlayer"
-                  },
-                  "margin" : {
-                    "bottom" : 0,
-                    "leading" : 0,
-                    "top" : 8,
-                    "trailing" : 0
-                  },
-                  "name" : "",
-                  "padding" : {
-                    "bottom" : 0,
-                    "leading" : 0,
-                    "top" : 0,
-                    "trailing" : 0
-                  },
-                  "shape" : {
-                    "corners" : {
-                      "bottom_leading" : 0,
-                      "bottom_trailing" : 0,
-                      "top_leading" : 0,
-                      "top_trailing" : 0
-                    },
-                    "type" : "rectangle"
-                  },
-                  "size" : {
-                    "height" : {
-                      "type" : "fit"
-                    },
-                    "width" : {
-                      "type" : "fill"
-                    }
-                  },
-                  "spacing" : 0,
-                  "type" : "stack"
-                }
-              ],
-              "dimension" : {
-                "alignment" : "center",
-                "distribution" : "start",
-                "type" : "vertical"
-              },
-              "margin" : {
-                "bottom" : 0,
-                "leading" : 0,
-                "top" : 0,
-                "trailing" : 0
-              },
-              "name" : "Content",
-              "padding" : {
-                "bottom" : 0,
-                "leading" : 0,
-                "top" : 0,
-                "trailing" : 0
-              },
-              "shape" : {
-                "corners" : {
-                  "bottom_leading" : 0,
-                  "bottom_trailing" : 0,
-                  "top_leading" : 0,
-                  "top_trailing" : 0
-                },
-                "type" : "rectangle"
-              },
-              "size" : {
-                "height" : {
-                  "type" : "fit"
-                },
-                "width" : {
-                  "type" : "fill"
-                }
-              },
-              "spacing" : 0,
-              "type" : "stack"
-            },
-            "sticky_footer" : {
-              "stack" : {
-                "background" : {
-                  "type" : "color",
-                  "value" : {
-                    "light" : {
-                      "type" : "hex",
-                      "value" : "#ffffffff"
-                    }
-                  }
-                },
-                "components" : [
-                  {
-                    "components" : [
-                      {
-                        "components" : [
-                          {
-                            "id" : "1N8dGDHjck",
-                            "is_selected_by_default" : true,
-                            "name" : "",
-                            "package_id" : "$rc_lifetime",
-                            "stack" : {
-                              "background" : {
-                                "type" : "color",
-                                "value" : {
-                                  "light" : {
-                                    "type" : "hex",
-                                    "value" : "#FFFFFFFF"
-                                  }
-                                }
-                              },
-                              "badge" : {
-                                "alignment" : "top_trailing",
-                                "stack" : {
-                                  "background" : {
-                                    "type" : "color",
-                                    "value" : {
-                                      "light" : {
-                                        "type" : "hex",
-                                        "value" : "#2eca92ff"
-                                      }
-                                    }
-                                  },
-                                  "background_color" : {
-                                    "light" : {
-                                      "type" : "hex",
-                                      "value" : "#2eca92ff"
-                                    }
-                                  },
-                                  "components" : [
-                                    {
-                                      "color" : {
-                                        "light" : {
-                                          "type" : "hex",
-                                          "value" : "#ffffffFF"
-                                        }
-                                      },
-                                      "font_size" : 11,
-                                      "font_weight" : "semibold",
-                                      "horizontal_alignment" : "center",
-                                      "margin" : {
-                                        "bottom" : 0,
-                                        "leading" : 0,
-                                        "top" : 0,
-                                        "trailing" : 0
-                                      },
-                                      "name" : "",
-                                      "padding" : {
-                                        "bottom" : 0,
-                                        "leading" : 0,
-                                        "top" : 0,
-                                        "trailing" : 0
-                                      },
-                                      "size" : {
-                                        "height" : {
-                                          "type" : "fit"
-                                        },
-                                        "width" : {
-                                          "type" : "fit"
-                                        }
-                                      },
-                                      "text_lid" : "MZhIz_vGEP",
-                                      "type" : "text"
-                                    }
-                                  ],
-                                  "dimension" : {
-                                    "alignment" : "center",
-                                    "distribution" : "center",
-                                    "type" : "vertical"
-                                  },
-                                  "margin" : {
-                                    "bottom" : 0,
-                                    "leading" : 12,
-                                    "top" : 0,
-                                    "trailing" : 12
-                                  },
-                                  "name" : "",
-                                  "padding" : {
-                                    "bottom" : 4,
-                                    "leading" : 8,
-                                    "top" : 4,
-                                    "trailing" : 8
-                                  },
-                                  "shape" : {
-                                    "corners" : {
-                                      "bottom_leading" : 6,
-                                      "bottom_trailing" : 6,
-                                      "top_leading" : 6,
-                                      "top_trailing" : 6
-                                    },
-                                    "type" : "rectangle"
-                                  },
-                                  "size" : {
-                                    "height" : {
-                                      "type" : "fit"
-                                    },
-                                    "width" : {
-                                      "type" : "fit"
-                                    }
-                                  },
-                                  "spacing" : 0,
-                                  "type" : "stack"
-                                },
-                                "style" : "overlay"
-                              },
-                              "border" : {
-                                "color" : {
-                                  "light" : {
-                                    "type" : "hex",
-                                    "value" : "#dededeff"
-                                  }
-                                },
-                                "width" : 2
-                              },
-                              "components" : [
-                                {
-                                  "components" : [
-                                    {
-                                      "components" : [
-                                        {
-                                          "base_url" : "https://icons.pawwalls.com/icons",
-                                          "color" : {
-                                            "light" : {
-                                              "type" : "hex",
-                                              "value" : "#dededeFF"
-                                            }
-                                          },
-                                          "formats" : {
-                                            "heic" : "circle.heic",
-                                            "png" : "circle.png",
-                                            "svg" : "circle.svg",
-                                            "webp" : "circle.webp"
-                                          },
-                                          "icon_name" : "circle",
-                                          "margin" : {
-                                            "bottom" : 0,
-                                            "leading" : 0,
-                                            "top" : 0,
-                                            "trailing" : 0
-                                          },
-                                          "overrides" : [
-                                            {
-                                              "conditions" : [
-                                                {
-                                                  "type" : "selected"
-                                                }
-                                              ],
-                                              "properties" : {
-                                                "color" : {
-                                                  "light" : {
-                                                    "type" : "hex",
-                                                    "value" : "#2eca92ff"
-                                                  }
-                                                },
-                                                "formats" : {
-                                                  "heic" : "filled-circle-check.heic",
-                                                  "png" : "filled-circle-check.png",
-                                                  "svg" : "filled-circle-check.svg",
-                                                  "webp" : "filled-circle-check.webp"
-                                                },
-                                                "icon_name" : "filled-circle-check"
-                                              }
-                                            }
-                                          ],
-                                          "padding" : {
-                                            "bottom" : 0,
-                                            "leading" : 0,
-                                            "top" : 0,
-                                            "trailing" : 0
-                                          },
-                                          "size" : {
-                                            "height" : {
-                                              "type" : "fixed",
-                                              "value" : 20
-                                            },
-                                            "width" : {
-                                              "type" : "fixed",
-                                              "value" : 20
-                                            }
-                                          },
-                                          "type" : "icon"
-                                        },
-                                        {
-                                          "color" : {
-                                            "light" : {
-                                              "type" : "hex",
-                                              "value" : "#0e0e0fff"
-                                            }
-                                          },
-                                          "font_size" : 16,
-                                          "font_weight" : "bold",
-                                          "font_weight_int" : 700,
-                                          "horizontal_alignment" : "leading",
-                                          "margin" : {
-                                            "bottom" : 0,
-                                            "leading" : 0,
-                                            "top" : 0,
-                                            "trailing" : 0
-                                          },
-                                          "name" : "",
-                                          "padding" : {
-                                            "bottom" : 0,
-                                            "leading" : 0,
-                                            "top" : 0,
-                                            "trailing" : 0
-                                          },
-                                          "size" : {
-                                            "height" : {
-                                              "type" : "fit"
-                                            },
-                                            "width" : {
-                                              "type" : "fit"
-                                            }
-                                          },
-                                          "text_lid" : "5eKOCJdp9X",
-                                          "type" : "text"
-                                        }
-                                      ],
-                                      "dimension" : {
-                                        "alignment" : "center",
-                                        "distribution" : "start",
-                                        "type" : "horizontal"
-                                      },
-                                      "margin" : {
-                                        "bottom" : 0,
-                                        "leading" : 0,
-                                        "top" : 0,
-                                        "trailing" : 0
-                                      },
-                                      "name" : "",
-                                      "padding" : {
-                                        "bottom" : 0,
-                                        "leading" : 0,
-                                        "top" : 0,
-                                        "trailing" : 0
-                                      },
-                                      "shape" : {
-                                        "corners" : {
-                                          "bottom_leading" : 0,
-                                          "bottom_trailing" : 0,
-                                          "top_leading" : 0,
-                                          "top_trailing" : 0
-                                        },
-                                        "type" : "rectangle"
-                                      },
-                                      "size" : {
-                                        "height" : {
-                                          "type" : "fit"
-                                        },
-                                        "width" : {
-                                          "type" : "fit"
-                                        }
-                                      },
-                                      "spacing" : 8,
-                                      "type" : "stack"
-                                    },
-                                    {
-                                      "color" : {
-                                        "light" : {
-                                          "type" : "hex",
-                                          "value" : "#0e0e0fcc"
-                                        }
-                                      },
-                                      "font_size" : 14,
-                                      "font_weight" : "regular",
-                                      "font_weight_int" : 400,
-                                      "horizontal_alignment" : "leading",
-                                      "margin" : {
-                                        "bottom" : 0,
-                                        "leading" : 0,
-                                        "top" : 0,
-                                        "trailing" : 0
-                                      },
-                                      "name" : "",
-                                      "padding" : {
-                                        "bottom" : 0,
-                                        "leading" : 0,
-                                        "top" : 0,
-                                        "trailing" : 0
-                                      },
-                                      "size" : {
-                                        "height" : {
-                                          "type" : "fit"
-                                        },
-                                        "width" : {
-                                          "type" : "fit"
-                                        }
-                                      },
-                                      "text_lid" : "IWEN6BIZ3b",
-                                      "type" : "text"
-                                    }
-                                  ],
-                                  "dimension" : {
-                                    "alignment" : "leading",
-                                    "distribution" : "center",
-                                    "type" : "vertical"
-                                  },
-                                  "margin" : {
-                                    "bottom" : 0,
-                                    "leading" : 0,
-                                    "top" : 0,
-                                    "trailing" : 0
-                                  },
-                                  "name" : "",
-                                  "padding" : {
-                                    "bottom" : 0,
-                                    "leading" : 0,
-                                    "top" : 0,
-                                    "trailing" : 0
-                                  },
-                                  "shape" : {
-                                    "corners" : {
-                                      "bottom_leading" : 0,
-                                      "bottom_trailing" : 0,
-                                      "top_leading" : 0,
-                                      "top_trailing" : 0
-                                    },
-                                    "type" : "rectangle"
-                                  },
-                                  "size" : {
-                                    "height" : {
-                                      "type" : "fit"
-                                    },
-                                    "width" : {
-                                      "type" : "fit"
-                                    }
-                                  },
-                                  "spacing" : 6,
-                                  "type" : "stack"
-                                },
-                                {
-                                  "color" : {
-                                    "light" : {
-                                      "type" : "hex",
-                                      "value" : "#0e0e0fff"
-                                    }
-                                  },
-                                  "font_size" : 16,
-                                  "font_weight" : "regular",
-                                  "font_weight_int" : 400,
-                                  "horizontal_alignment" : "leading",
-                                  "margin" : {
-                                    "bottom" : 0,
-                                    "leading" : 0,
-                                    "top" : 0,
-                                    "trailing" : 0
-                                  },
-                                  "name" : "",
-                                  "padding" : {
-                                    "bottom" : 0,
-                                    "leading" : 0,
-                                    "top" : 0,
-                                    "trailing" : 0
-                                  },
-                                  "size" : {
-                                    "height" : {
-                                      "type" : "fit"
-                                    },
-                                    "width" : {
-                                      "type" : "fit"
-                                    }
-                                  },
-                                  "text_lid" : "JAHqsrKu8T",
-                                  "type" : "text"
-                                }
-                              ],
-                              "dimension" : {
-                                "alignment" : "center",
-                                "distribution" : "space_between",
-                                "type" : "horizontal"
-                              },
-                              "margin" : {
-                                "bottom" : 0,
-                                "leading" : 0,
-                                "top" : 0,
-                                "trailing" : 0
-                              },
-                              "name" : "",
-                              "overrides" : [
-                                {
-                                  "conditions" : [
-                                    {
-                                      "type" : "selected"
-                                    }
-                                  ],
-                                  "properties" : {
-                                    "border" : {
-                                      "color" : {
-                                        "light" : {
-                                          "type" : "hex",
-                                          "value" : "#2eca92ff"
-                                        }
-                                      },
-                                      "width" : 2
-                                    },
-                                    "shadow" : {
-                                      "color" : {
-                                        "light" : {
-                                          "type" : "hex",
-                                          "value" : "#53ba8b1a"
-                                        }
-                                      },
-                                      "radius" : 8,
-                                      "x" : 0,
-                                      "y" : 4
-                                    }
-                                  }
-                                }
-                              ],
-                              "padding" : {
-                                "bottom" : 10,
-                                "leading" : 12,
-                                "top" : 10,
-                                "trailing" : 12
-                              },
-                              "shape" : {
-                                "corners" : {
-                                  "bottom_leading" : 12,
-                                  "bottom_trailing" : 12,
-                                  "top_leading" : 12,
-                                  "top_trailing" : 12
-                                },
-                                "type" : "rectangle"
-                              },
-                              "size" : {
-                                "height" : {
-                                  "type" : "fit"
-                                },
-                                "width" : {
-                                  "type" : "fill"
-                                }
-                              },
-                              "spacing" : 0,
-                              "type" : "stack"
-                            },
-                            "type" : "package"
-                          },
-                          {
-                            "id" : "_uZKUeIi_i",
-                            "is_selected_by_default" : false,
-                            "name" : "",
-                            "package_id" : "$rc_monthly",
-                            "stack" : {
-                              "background" : {
-                                "type" : "color",
-                                "value" : {
-                                  "light" : {
-                                    "type" : "hex",
-                                    "value" : "#ffffffff"
-                                  }
-                                }
-                              },
-                              "border" : {
-                                "color" : {
-                                  "light" : {
-                                    "type" : "hex",
-                                    "value" : "#dededeff"
-                                  }
-                                },
-                                "width" : 2
-                              },
-                              "components" : [
-                                {
-                                  "components" : [
-                                    {
-                                      "components" : [
-                                        {
-                                          "base_url" : "https://icons.pawwalls.com/icons",
-                                          "color" : {
-                                            "light" : {
-                                              "type" : "hex",
-                                              "value" : "#dededeff"
-                                            }
-                                          },
-                                          "formats" : {
-                                            "heic" : "circle.heic",
-                                            "png" : "circle.png",
-                                            "svg" : "circle.svg",
-                                            "webp" : "circle.webp"
-                                          },
-                                          "icon_name" : "circle",
-                                          "margin" : {
-                                            "bottom" : 0,
-                                            "leading" : 0,
-                                            "top" : 0,
-                                            "trailing" : 0
-                                          },
-                                          "overrides" : [
-                                            {
-                                              "conditions" : [
-                                                {
-                                                  "type" : "selected"
-                                                }
-                                              ],
-                                              "properties" : {
-                                                "color" : {
-                                                  "light" : {
-                                                    "type" : "hex",
-                                                    "value" : "#2eca92ff"
-                                                  }
-                                                },
-                                                "formats" : {
-                                                  "heic" : "filled-circle-check.heic",
-                                                  "png" : "filled-circle-check.png",
-                                                  "svg" : "filled-circle-check.svg",
-                                                  "webp" : "filled-circle-check.webp"
-                                                },
-                                                "icon_name" : "filled-circle-check"
-                                              }
-                                            }
-                                          ],
-                                          "padding" : {
-                                            "bottom" : 0,
-                                            "leading" : 0,
-                                            "top" : 0,
-                                            "trailing" : 0
-                                          },
-                                          "size" : {
-                                            "height" : {
-                                              "type" : "fixed",
-                                              "value" : 20
-                                            },
-                                            "width" : {
-                                              "type" : "fixed",
-                                              "value" : 20
-                                            }
-                                          },
-                                          "type" : "icon"
-                                        },
-                                        {
-                                          "color" : {
-                                            "light" : {
-                                              "type" : "hex",
-                                              "value" : "#0e0e0fff"
-                                            }
-                                          },
-                                          "font_size" : 16,
-                                          "font_weight" : "bold",
-                                          "horizontal_alignment" : "leading",
-                                          "margin" : {
-                                            "bottom" : 0,
-                                            "leading" : 0,
-                                            "top" : 0,
-                                            "trailing" : 0
-                                          },
-                                          "name" : "",
-                                          "padding" : {
-                                            "bottom" : 0,
-                                            "leading" : 0,
-                                            "top" : 0,
-                                            "trailing" : 0
-                                          },
-                                          "size" : {
-                                            "height" : {
-                                              "type" : "fit"
-                                            },
-                                            "width" : {
-                                              "type" : "fit"
-                                            }
-                                          },
-                                          "text_lid" : "eRyaJRHifR",
-                                          "type" : "text"
-                                        }
-                                      ],
-                                      "dimension" : {
-                                        "alignment" : "center",
-                                        "distribution" : "start",
-                                        "type" : "horizontal"
-                                      },
-                                      "margin" : {
-                                        "bottom" : 0,
-                                        "leading" : 0,
-                                        "top" : 0,
-                                        "trailing" : 0
-                                      },
-                                      "name" : "",
-                                      "padding" : {
-                                        "bottom" : 0,
-                                        "leading" : 0,
-                                        "top" : 0,
-                                        "trailing" : 0
-                                      },
-                                      "shape" : {
-                                        "corners" : {
-                                          "bottom_leading" : 0,
-                                          "bottom_trailing" : 0,
-                                          "top_leading" : 0,
-                                          "top_trailing" : 0
-                                        },
-                                        "type" : "rectangle"
-                                      },
-                                      "size" : {
-                                        "height" : {
-                                          "type" : "fit"
-                                        },
-                                        "width" : {
-                                          "type" : "fit"
-                                        }
-                                      },
-                                      "spacing" : 8,
-                                      "type" : "stack"
-                                    },
-                                    {
-                                      "color" : {
-                                        "light" : {
-                                          "type" : "hex",
-                                          "value" : "#0e0e0fcc"
-                                        }
-                                      },
-                                      "font_size" : 14,
-                                      "font_weight" : "regular",
-                                      "horizontal_alignment" : "leading",
-                                      "margin" : {
-                                        "bottom" : 0,
-                                        "leading" : 0,
-                                        "top" : 0,
-                                        "trailing" : 0
-                                      },
-                                      "name" : "",
-                                      "padding" : {
-                                        "bottom" : 0,
-                                        "leading" : 0,
-                                        "top" : 0,
-                                        "trailing" : 0
-                                      },
-                                      "size" : {
-                                        "height" : {
-                                          "type" : "fit"
-                                        },
-                                        "width" : {
-                                          "type" : "fit"
-                                        }
-                                      },
-                                      "text_lid" : "U5TvMLb1cK",
-                                      "type" : "text"
-                                    }
-                                  ],
-                                  "dimension" : {
-                                    "alignment" : "leading",
-                                    "distribution" : "center",
-                                    "type" : "vertical"
-                                  },
-                                  "margin" : {
-                                    "bottom" : 0,
-                                    "leading" : 0,
-                                    "top" : 0,
-                                    "trailing" : 0
-                                  },
-                                  "name" : "",
-                                  "padding" : {
-                                    "bottom" : 0,
-                                    "leading" : 0,
-                                    "top" : 0,
-                                    "trailing" : 0
-                                  },
-                                  "shape" : {
-                                    "corners" : {
-                                      "bottom_leading" : 0,
-                                      "bottom_trailing" : 0,
-                                      "top_leading" : 0,
-                                      "top_trailing" : 0
-                                    },
-                                    "type" : "rectangle"
-                                  },
-                                  "size" : {
-                                    "height" : {
-                                      "type" : "fit"
-                                    },
-                                    "width" : {
-                                      "type" : "fit"
-                                    }
-                                  },
-                                  "spacing" : 6,
-                                  "type" : "stack"
-                                },
-                                {
-                                  "color" : {
-                                    "light" : {
-                                      "type" : "hex",
-                                      "value" : "#0e0e0fff"
-                                    }
-                                  },
-                                  "font_size" : 16,
-                                  "font_weight" : "regular",
-                                  "horizontal_alignment" : "leading",
-                                  "margin" : {
-                                    "bottom" : 0,
-                                    "leading" : 0,
-                                    "top" : 0,
-                                    "trailing" : 0
-                                  },
-                                  "name" : "",
-                                  "padding" : {
-                                    "bottom" : 0,
-                                    "leading" : 0,
-                                    "top" : 0,
-                                    "trailing" : 0
-                                  },
-                                  "size" : {
-                                    "height" : {
-                                      "type" : "fit"
-                                    },
-                                    "width" : {
-                                      "type" : "fit"
-                                    }
-                                  },
-                                  "text_lid" : "zGa_rSME8E",
-                                  "type" : "text"
-                                }
-                              ],
-                              "dimension" : {
-                                "alignment" : "center",
-                                "distribution" : "space_between",
-                                "type" : "horizontal"
-                              },
-                              "margin" : {
-                                "bottom" : 0,
-                                "leading" : 0,
-                                "top" : 0,
-                                "trailing" : 0
-                              },
-                              "name" : "",
-                              "overrides" : [
-                                {
-                                  "conditions" : [
-                                    {
-                                      "type" : "selected"
-                                    }
-                                  ],
-                                  "properties" : {
-                                    "border" : {
-                                      "color" : {
-                                        "light" : {
-                                          "type" : "hex",
-                                          "value" : "#2eca92ff"
-                                        }
-                                      },
-                                      "width" : 2
-                                    },
-                                    "shadow" : {
-                                      "color" : {
-                                        "light" : {
-                                          "type" : "hex",
-                                          "value" : "#53ba8b1a"
-                                        }
-                                      },
-                                      "radius" : 8,
-                                      "x" : 0,
-                                      "y" : 4
-                                    }
-                                  }
-                                }
-                              ],
-                              "padding" : {
-                                "bottom" : 10,
-                                "leading" : 12,
-                                "top" : 10,
-                                "trailing" : 12
-                              },
-                              "shape" : {
-                                "corners" : {
-                                  "bottom_leading" : 12,
-                                  "bottom_trailing" : 12,
-                                  "top_leading" : 12,
-                                  "top_trailing" : 12
-                                },
-                                "type" : "rectangle"
-                              },
-                              "size" : {
-                                "height" : {
-                                  "type" : "fit"
-                                },
-                                "width" : {
-                                  "type" : "fill"
-                                }
-                              },
-                              "spacing" : 0,
-                              "type" : "stack"
-                            },
-                            "type" : "package"
-                          }
-                        ],
-                        "dimension" : {
-                          "alignment" : "leading",
-                          "distribution" : "start",
-                          "type" : "vertical"
-                        },
-                        "margin" : {
-                          "bottom" : 0,
-                          "leading" : 0,
-                          "top" : 0,
-                          "trailing" : 0
-                        },
-                        "name" : "Packages",
-                        "padding" : {
-                          "bottom" : 0,
-                          "leading" : 0,
-                          "top" : 0,
-                          "trailing" : 0
-                        },
-                        "shape" : {
-                          "corners" : {
-                            "bottom_leading" : 0,
-                            "bottom_trailing" : 0,
-                            "top_leading" : 0,
-                            "top_trailing" : 0
-                          },
-                          "type" : "rectangle"
-                        },
-                        "size" : {
-                          "height" : {
-                            "type" : "fit"
-                          },
-                          "width" : {
-                            "type" : "fill"
-                          }
-                        },
-                        "spacing" : 16,
-                        "type" : "stack"
-                      },
-                      {
-                        "components" : [
-                          {
-                            "name" : "",
-                            "stack" : {
-                              "background" : {
-                                "type" : "color",
-                                "value" : {
-                                  "light" : {
-                                    "type" : "hex",
-                                    "value" : "#2eca92FF"
-                                  }
-                                }
-                              },
-                              "components" : [
-                                {
-                                  "color" : {
-                                    "light" : {
-                                      "type" : "hex",
-                                      "value" : "#ffffff"
-                                    }
-                                  },
-                                  "font_size" : 16,
-                                  "font_weight" : "semibold",
-                                  "horizontal_alignment" : "center",
-                                  "margin" : {
-                                    "bottom" : 0,
-                                    "leading" : 0,
-                                    "top" : 0,
-                                    "trailing" : 0
-                                  },
-                                  "name" : "",
-                                  "padding" : {
-                                    "bottom" : 0,
-                                    "leading" : 0,
-                                    "top" : 0,
-                                    "trailing" : 0
-                                  },
-                                  "size" : {
-                                    "height" : {
-                                      "type" : "fit"
-                                    },
-                                    "width" : {
-                                      "type" : "fit"
-                                    }
-                                  },
-                                  "text_lid" : "myPbQ8U2SY",
-                                  "type" : "text"
-                                }
-                              ],
-                              "dimension" : {
-                                "alignment" : "center",
-                                "distribution" : "start",
-                                "type" : "vertical"
-                              },
-                              "margin" : {
-                                "bottom" : 0,
-                                "leading" : 0,
-                                "top" : 0,
-                                "trailing" : 0
-                              },
-                              "name" : "",
-                              "padding" : {
-                                "bottom" : 14,
-                                "leading" : 8,
-                                "top" : 14,
-                                "trailing" : 8
-                              },
-                              "shape" : {
-                                "corners" : {
-                                  "bottom_leading" : 8,
-                                  "bottom_trailing" : 8,
-                                  "top_leading" : 8,
-                                  "top_trailing" : 8
-                                },
-                                "type" : "rectangle"
-                              },
-                              "size" : {
-                                "height" : {
-                                  "type" : "fit"
-                                },
-                                "width" : {
-                                  "type" : "fill"
-                                }
-                              },
-                              "spacing" : 0,
-                              "type" : "stack"
-                            },
-                            "type" : "purchase_button"
-                          },
-                          {
-                            "action" : {
-                              "type" : "restore_purchases"
-                            },
-                            "id" : "vLoUgvChkK",
-                            "name" : "",
-                            "stack" : {
-                              "components" : [
-                                {
-                                  "color" : {
-                                    "light" : {
-                                      "type" : "hex",
-                                      "value" : "#2e8760cc"
-                                    }
-                                  },
-                                  "font_size" : 14,
-                                  "font_weight" : "semibold",
-                                  "horizontal_alignment" : "center",
-                                  "margin" : {
-                                    "bottom" : 0,
-                                    "leading" : 0,
-                                    "top" : 0,
-                                    "trailing" : 0
-                                  },
-                                  "name" : "",
-                                  "padding" : {
-                                    "bottom" : 0,
-                                    "leading" : 0,
-                                    "top" : 0,
-                                    "trailing" : 0
-                                  },
-                                  "size" : {
-                                    "height" : {
-                                      "type" : "fit"
-                                    },
-                                    "width" : {
-                                      "type" : "fit"
-                                    }
-                                  },
-                                  "text_lid" : "ynMUOHsUhc",
-                                  "type" : "text"
-                                }
-                              ],
-                              "dimension" : {
-                                "alignment" : "center",
-                                "distribution" : "start",
-                                "type" : "vertical"
-                              },
-                              "margin" : {
-                                "bottom" : 0,
-                                "leading" : 0,
-                                "top" : 0,
-                                "trailing" : 0
-                              },
-                              "name" : "",
-                              "padding" : {
-                                "bottom" : 0,
-                                "leading" : 0,
-                                "top" : 0,
-                                "trailing" : 0
-                              },
-                              "shape" : {
-                                "corners" : {
-                                  "bottom_leading" : 0,
-                                  "bottom_trailing" : 0,
-                                  "top_leading" : 0,
-                                  "top_trailing" : 0
-                                },
-                                "type" : "rectangle"
-                              },
-                              "size" : {
-                                "height" : {
-                                  "type" : "fit"
-                                },
-                                "width" : {
-                                  "type" : "fit"
-                                }
-                              },
-                              "spacing" : 0,
-                              "type" : "stack"
-                            },
-                            "type" : "button"
-                          }
-                        ],
-                        "dimension" : {
-                          "alignment" : "center",
-                          "distribution" : "center",
-                          "type" : "vertical"
-                        },
-                        "margin" : {
-                          "bottom" : 0,
-                          "leading" : 0,
-                          "top" : 0,
-                          "trailing" : 0
-                        },
-                        "name" : "Buttons",
-                        "padding" : {
-                          "bottom" : 0,
-                          "leading" : 0,
-                          "top" : 0,
-                          "trailing" : 0
-                        },
-                        "shape" : {
-                          "corners" : {
-                            "bottom_leading" : 0,
-                            "bottom_trailing" : 0,
-                            "top_leading" : 0,
-                            "top_trailing" : 0
-                          },
-                          "type" : "rectangle"
-                        },
-                        "size" : {
-                          "height" : {
-                            "type" : "fit"
-                          },
-                          "width" : {
-                            "type" : "fill"
-                          }
-                        },
-                        "spacing" : 12,
-                        "type" : "stack"
-                      }
-                    ],
-                    "dimension" : {
-                      "alignment" : "center",
-                      "distribution" : "start",
-                      "type" : "vertical"
-                    },
-                    "margin" : {
-                      "bottom" : 0,
-                      "leading" : 0,
-                      "top" : 0,
-                      "trailing" : 0
-                    },
-                    "name" : "",
-                    "padding" : {
-                      "bottom" : 0,
-                      "leading" : 0,
-                      "top" : 0,
-                      "trailing" : 0
-                    },
-                    "shape" : {
-                      "corners" : {
-                        "bottom_leading" : 0,
-                        "bottom_trailing" : 0,
-                        "top_leading" : 0,
-                        "top_trailing" : 0
-                      },
-                      "type" : "rectangle"
-                    },
-                    "size" : {
-                      "height" : {
-                        "type" : "fit"
-                      },
-                      "width" : {
-                        "type" : "fill"
-                      }
-                    },
-                    "spacing" : 16,
-                    "type" : "stack"
-                  }
-                ],
-                "dimension" : {
-                  "alignment" : "leading",
-                  "distribution" : "start",
-                  "type" : "vertical"
-                },
-                "margin" : {
-                  "bottom" : 0,
-                  "leading" : 0,
-                  "top" : 0,
-                  "trailing" : 0
-                },
-                "name" : "Footer",
-                "padding" : {
-                  "bottom" : 0,
-                  "leading" : 16,
-                  "top" : 20,
-                  "trailing" : 16
-                },
-                "shadow" : {
-                  "color" : {
-                    "light" : {
-                      "type" : "hex",
-                      "value" : "#0000001a"
-                    }
-                  },
-                  "radius" : 16,
-                  "x" : 0,
-                  "y" : 4
-                },
-                "shape" : {
-                  "corners" : {
-                    "bottom_leading" : 0,
-                    "bottom_trailing" : 0,
-                    "top_leading" : 28,
-                    "top_trailing" : 28
-                  },
-                  "type" : "rectangle"
-                },
-                "size" : {
-                  "height" : {
-                    "type" : "fit"
-                  },
-                  "width" : {
-                    "type" : "fill"
-                  }
-                },
-                "spacing" : 0,
-                "type" : "stack"
-              }
-            }
-          }
-        },
-        "components_localizations" : {
-          "en_US" : {
-            "5eKOCJdp9X" : "Lifetime",
-            "IWEN6BIZ3b" : "{{ product.price }}",
-            "JAHqsrKu8T" : "{{ product.price_per_month }}",
-            "LpG-1OsWhB" : "Test load shedder",
-            "MZhIz_vGEP" : "{{ product.relative_discount }} OFF",
-            "U5TvMLb1cK" : "1 mo • {{ product.price }}",
-            "eRyaJRHifR" : "Monthly",
-            "myPbQ8U2SY" : "Continue",
-            "ynMUOHsUhc" : "Restore purchases",
-            "zGa_rSME8E" : "{{ product.price_per_period_abbreviated }}"
-          }
-        },
-        "default_locale" : "en_US",
-        "exit_offers" : {
-
-        },
-        "id" : "pweafd4630898c454c",
-        "revision" : 2,
-        "template_name" : "components",
-        "zero_decimal_place_countries" : {
-          "apple" : [
-            "TWN",
-            "KAZ",
-            "MEX",
-            "PHL",
-            "THA",
-            "IND"
-          ]
-        }
-      }
+      "paywall" : null
     },
     {
       "description" : "an alternative offering",
+      "has_paywall_components" : false,
       "identifier" : "alternative offering",
       "metadata" : {
 
@@ -1602,6 +117,7 @@
     },
     {
       "description" : "Consumables",
+      "has_paywall_components" : false,
       "identifier" : "coins",
       "metadata" : {
 
@@ -1615,6 +131,12 @@
       "paywall" : null
     }
   ],
+  "placements" : {
+    "fallback_offering_id" : "default",
+    "offering_ids_by_placement" : {
+
+    }
+  },
   "ui_config" : {
     "app" : {
       "colors" : {
@@ -1636,6 +158,7 @@
         "day" : "يوم",
         "day_short" : "يوم",
         "free_price" : "مجاني",
+        "lifetime" : "مدى الحياة",
         "month" : "شهر",
         "month_short" : "شهر",
         "monthly" : "شهريا",
@@ -1657,7 +180,7 @@
         "num_week_many" : "%d أسابيع",
         "num_week_one" : "أسبوع %d",
         "num_week_other" : "%d أسابيع",
-        "num_week_two" : "%d أسابيع",
+        "num_week_two" : "أسبوعان",
         "num_week_zero" : "أسبوع %d",
         "num_weeks_short" : "%dأ",
         "num_year_few" : "%d سنوات",
@@ -1683,6 +206,7 @@
         "day" : "gün",
         "day_short" : "gün",
         "free_price" : "pulsuz",
+        "lifetime" : "ömürlük",
         "month" : "ay",
         "month_short" : "ay",
         "monthly" : "aylıq",
@@ -1730,6 +254,7 @@
         "day" : "ден",
         "day_short" : "ден",
         "free_price" : "безплатно",
+        "lifetime" : "завинаги",
         "month" : "месец",
         "month_short" : "мес",
         "monthly" : "месечно",
@@ -1777,6 +302,7 @@
         "day" : "dia",
         "day_short" : "dia",
         "free_price" : "gratuït",
+        "lifetime" : "de per vida",
         "month" : "mes",
         "month_short" : "mes",
         "monthly" : "mensual",
@@ -1824,6 +350,7 @@
         "day" : "den",
         "day_short" : "den",
         "free_price" : "zdarma",
+        "lifetime" : "doživotně",
         "month" : "měsíc",
         "month_short" : "měs",
         "monthly" : "měsíčně",
@@ -1871,6 +398,7 @@
         "day" : "dag",
         "day_short" : "dag",
         "free_price" : "gratis",
+        "lifetime" : "livstid",
         "month" : "måned",
         "month_short" : "md",
         "monthly" : "månedligt",
@@ -1918,6 +446,7 @@
         "day" : "Tag",
         "day_short" : "Tag",
         "free_price" : "kostenlos",
+        "lifetime" : "lebenslang",
         "month" : "Monat",
         "month_short" : "Mo",
         "monthly" : "monatlich",
@@ -1965,6 +494,7 @@
         "day" : "ημέρα",
         "day_short" : "ημέρα",
         "free_price" : "δωρεάν",
+        "lifetime" : "διάρκεια ζωής",
         "month" : "μήνας",
         "month_short" : "μήν",
         "monthly" : "μηνιαία",
@@ -2012,6 +542,7 @@
         "day" : "day",
         "day_short" : "day",
         "free_price" : "free",
+        "lifetime" : "lifetime",
         "month" : "month",
         "month_short" : "mo",
         "monthly" : "monthly",
@@ -2059,6 +590,7 @@
         "day" : "day",
         "day_short" : "day",
         "free_price" : "free",
+        "lifetime" : "lifetime",
         "month" : "month",
         "month_short" : "mo",
         "monthly" : "monthly",
@@ -2106,6 +638,7 @@
         "day" : "day",
         "day_short" : "day",
         "free_price" : "free",
+        "lifetime" : "lifetime",
         "month" : "month",
         "month_short" : "mo",
         "monthly" : "monthly",
@@ -2153,6 +686,7 @@
         "day" : "day",
         "day_short" : "day",
         "free_price" : "free",
+        "lifetime" : "lifetime",
         "month" : "month",
         "month_short" : "mo",
         "monthly" : "monthly",
@@ -2200,6 +734,7 @@
         "day" : "day",
         "day_short" : "day",
         "free_price" : "free",
+        "lifetime" : "lifetime",
         "month" : "month",
         "month_short" : "mo",
         "monthly" : "monthly",
@@ -2247,6 +782,7 @@
         "day" : "día",
         "day_short" : "día",
         "free_price" : "gratis",
+        "lifetime" : "de por vida",
         "month" : "mes",
         "month_short" : "mes",
         "monthly" : "mensual",
@@ -2294,6 +830,7 @@
         "day" : "día",
         "day_short" : "día",
         "free_price" : "gratis",
+        "lifetime" : "de por vida",
         "month" : "mes",
         "month_short" : "mes",
         "monthly" : "mensual",
@@ -2333,6 +870,54 @@
         "year_short" : "año",
         "yearly" : "anual"
       },
+      "et" : {
+        "annual" : "aastane",
+        "annual_short" : "a",
+        "annually" : "iga aasta",
+        "daily" : "iga päev",
+        "day" : "päev",
+        "day_short" : "p",
+        "free_price" : "tasuta",
+        "lifetime" : "eluaegne",
+        "month" : "kuu",
+        "month_short" : "k",
+        "monthly" : "iga kuu",
+        "num_day_few" : "%d päeva",
+        "num_day_many" : "%d päeva",
+        "num_day_one" : "%d päev",
+        "num_day_other" : "%d päeva",
+        "num_day_two" : "%d päeva",
+        "num_day_zero" : "%d päeva",
+        "num_days_short" : "%dp",
+        "num_month_few" : "%d kuud",
+        "num_month_many" : "%d kuud",
+        "num_month_one" : "%d kuu",
+        "num_month_other" : "%d kuud",
+        "num_month_two" : "%d kuud",
+        "num_month_zero" : "%d kuud",
+        "num_months_short" : "%dk",
+        "num_week_few" : "%d nädalat",
+        "num_week_many" : "%d nädalat",
+        "num_week_one" : "%d nädal",
+        "num_week_other" : "%d nädalat",
+        "num_week_two" : "%d nädalat",
+        "num_week_zero" : "%d nädalat",
+        "num_weeks_short" : "%dnäd",
+        "num_year_few" : "%d aastat",
+        "num_year_many" : "%d aastat",
+        "num_year_one" : "%d aasta",
+        "num_year_other" : "%d aastat",
+        "num_year_two" : "%d aastat",
+        "num_year_zero" : "%d aastat",
+        "num_years_short" : "%da",
+        "percent" : "%d%%",
+        "week" : "nädal",
+        "week_short" : "näd",
+        "weekly" : "iga nädal",
+        "year" : "aasta",
+        "year_short" : "a",
+        "yearly" : "iga aasta"
+      },
       "eu" : {
         "annual" : "urteko",
         "annual_short" : "urt",
@@ -2341,6 +926,7 @@
         "day" : "egun",
         "day_short" : "eg",
         "free_price" : "doan",
+        "lifetime" : "betiko",
         "month" : "hilabete",
         "month_short" : "hil",
         "monthly" : "hilabetero",
@@ -2388,6 +974,7 @@
         "day" : "päivä",
         "day_short" : "pv",
         "free_price" : "ilmainen",
+        "lifetime" : "elämäaika",
         "month" : "kuukausi",
         "month_short" : "kk",
         "monthly" : "kuukausittain",
@@ -2427,6 +1014,54 @@
         "year_short" : "v",
         "yearly" : "vuosittain"
       },
+      "fil" : {
+        "annual" : "taunan",
+        "annual_short" : "taon",
+        "annually" : "taun-taon",
+        "daily" : "araw-araw",
+        "day" : "araw",
+        "day_short" : "araw",
+        "free_price" : "libre",
+        "lifetime" : "panghabambuhay",
+        "month" : "buwan",
+        "month_short" : "buwan",
+        "monthly" : "buwanan",
+        "num_day_few" : "%d araw",
+        "num_day_many" : "%d araw",
+        "num_day_one" : "%d araw",
+        "num_day_other" : "%d araw",
+        "num_day_two" : "%d araw",
+        "num_day_zero" : "%d araw",
+        "num_days_short" : "%d araw",
+        "num_month_few" : "%d buwan",
+        "num_month_many" : "%d buwan",
+        "num_month_one" : "%d buwan",
+        "num_month_other" : "%d buwan",
+        "num_month_two" : "%d buwan",
+        "num_month_zero" : "%d buwan",
+        "num_months_short" : "%d buwan",
+        "num_week_few" : "%d linggo",
+        "num_week_many" : "%d linggo",
+        "num_week_one" : "%d linggo",
+        "num_week_other" : "%d linggo",
+        "num_week_two" : "%d linggo",
+        "num_week_zero" : "%d linggo",
+        "num_weeks_short" : "%d linggo",
+        "num_year_few" : "%d taon",
+        "num_year_many" : "%d taon",
+        "num_year_one" : "%d taon",
+        "num_year_other" : "%d taon",
+        "num_year_two" : "%d taon",
+        "num_year_zero" : "%d taon",
+        "num_years_short" : "%d taon",
+        "percent" : "%d%%",
+        "week" : "linggo",
+        "week_short" : "linggo",
+        "weekly" : "lingguhan",
+        "year" : "taon",
+        "year_short" : "taon",
+        "yearly" : "taunan"
+      },
       "fr_CA" : {
         "annual" : "annuel",
         "annual_short" : "an",
@@ -2435,6 +1070,7 @@
         "day" : "jour",
         "day_short" : "j",
         "free_price" : "gratuit",
+        "lifetime" : "à vie",
         "month" : "mois",
         "month_short" : "m",
         "monthly" : "mensuel",
@@ -2482,6 +1118,7 @@
         "day" : "jour",
         "day_short" : "j",
         "free_price" : "gratuit",
+        "lifetime" : "à vie",
         "month" : "mois",
         "month_short" : "m",
         "monthly" : "mensuel",
@@ -2529,6 +1166,7 @@
         "day" : "יום",
         "day_short" : "יום",
         "free_price" : "חינם",
+        "lifetime" : "למשך כל החיים",
         "month" : "חודש",
         "month_short" : "חו",
         "monthly" : "חודשי",
@@ -2576,6 +1214,7 @@
         "day" : "दिन",
         "day_short" : "दिन",
         "free_price" : "मुफ्त",
+        "lifetime" : "लाइफ़टाइम",
         "month" : "महीना",
         "month_short" : "माह",
         "monthly" : "मासिक",
@@ -2623,36 +1262,37 @@
         "day" : "dan",
         "day_short" : "dan",
         "free_price" : "besplatno",
+        "lifetime" : "doživotno",
         "month" : "mjesec",
         "month_short" : "mj",
         "monthly" : "mjesečno",
-        "num_day_few" : "%d days",
-        "num_day_many" : "%d days",
-        "num_day_one" : "%d day",
-        "num_day_other" : "%d days",
-        "num_day_two" : "%d days",
-        "num_day_zero" : "%d day",
+        "num_day_few" : "%d dana",
+        "num_day_many" : "%d dana",
+        "num_day_one" : "%d dan",
+        "num_day_other" : "%d dana",
+        "num_day_two" : "%d dana",
+        "num_day_zero" : "%d dana",
         "num_days_short" : "%dd",
-        "num_month_few" : "%d months",
-        "num_month_many" : "%d months",
-        "num_month_one" : "%d month",
-        "num_month_other" : "%d months",
-        "num_month_two" : "%d months",
-        "num_month_zero" : "%d month",
+        "num_month_few" : "%d mjeseca",
+        "num_month_many" : "%d mjeseci",
+        "num_month_one" : "%d mjesec",
+        "num_month_other" : "%d mjeseci",
+        "num_month_two" : "%d mjeseca",
+        "num_month_zero" : "%d mjeseci",
         "num_months_short" : "%dmj",
-        "num_week_few" : "%d weeks",
-        "num_week_many" : "%d weeks",
-        "num_week_one" : "%d week",
-        "num_week_other" : "%d weeks",
-        "num_week_two" : "%d weeks",
-        "num_week_zero" : "%d week",
+        "num_week_few" : "%d tjedna",
+        "num_week_many" : "%d tjedana",
+        "num_week_one" : "%d tjedan",
+        "num_week_other" : "%d tjedana",
+        "num_week_two" : "%d tjedna",
+        "num_week_zero" : "%d tjedana",
         "num_weeks_short" : "%dtj",
-        "num_year_few" : "%d years",
-        "num_year_many" : "%d years",
-        "num_year_one" : "%d year",
-        "num_year_other" : "%d years",
-        "num_year_two" : "%d years",
-        "num_year_zero" : "%d year",
+        "num_year_few" : "%d godine",
+        "num_year_many" : "%d godina",
+        "num_year_one" : "%d godina",
+        "num_year_other" : "%d godina",
+        "num_year_two" : "%d godine",
+        "num_year_zero" : "%d godina",
         "num_years_short" : "%dg",
         "percent" : "%d%%",
         "week" : "tjedan",
@@ -2670,6 +1310,7 @@
         "day" : "nap",
         "day_short" : "nap",
         "free_price" : "ingyenes",
+        "lifetime" : "életre szóló",
         "month" : "hónap",
         "month_short" : "hó",
         "monthly" : "havi",
@@ -2717,6 +1358,7 @@
         "day" : "hari",
         "day_short" : "hari",
         "free_price" : "gratis",
+        "lifetime" : "seumur hidup",
         "month" : "bulan",
         "month_short" : "bln",
         "monthly" : "bulanan",
@@ -2764,6 +1406,7 @@
         "day" : "giorno",
         "day_short" : "g",
         "free_price" : "gratis",
+        "lifetime" : "a vita",
         "month" : "mese",
         "month_short" : "mese",
         "monthly" : "mensile",
@@ -2811,6 +1454,7 @@
         "day" : "日",
         "day_short" : "日",
         "free_price" : "無料",
+        "lifetime" : "ライフタイム",
         "month" : "月",
         "month_short" : "月",
         "monthly" : "毎月",
@@ -2821,12 +1465,12 @@
         "num_day_two" : "%d日",
         "num_day_zero" : "%d日",
         "num_days_short" : "%d日",
-        "num_month_few" : "%d月",
-        "num_month_many" : "%d月",
-        "num_month_one" : "%d月",
-        "num_month_other" : "%d月",
-        "num_month_two" : "%d月",
-        "num_month_zero" : "%d月",
+        "num_month_few" : "%dか月",
+        "num_month_many" : "%dか月",
+        "num_month_one" : "%dか月",
+        "num_month_other" : "%dか月",
+        "num_month_two" : "%dか月",
+        "num_month_zero" : "%dか月",
         "num_months_short" : "%d月",
         "num_week_few" : "%d週間",
         "num_week_many" : "%d週間",
@@ -2858,6 +1502,7 @@
         "day" : "күн",
         "day_short" : "күн",
         "free_price" : "тегін",
+        "lifetime" : "мәңгілік",
         "month" : "ай",
         "month_short" : "ай",
         "monthly" : "ай сайын",
@@ -2905,6 +1550,7 @@
         "day" : "일",
         "day_short" : "일",
         "free_price" : "무료",
+        "lifetime" : "평생",
         "month" : "월",
         "month_short" : "월",
         "monthly" : "매월",
@@ -2915,12 +1561,12 @@
         "num_day_two" : "%d일",
         "num_day_zero" : "%d일",
         "num_days_short" : "%d일",
-        "num_month_few" : "%d월",
-        "num_month_many" : "%d월",
-        "num_month_one" : "%d월",
-        "num_month_other" : "%d월",
-        "num_month_two" : "%d월",
-        "num_month_zero" : "%d월",
+        "num_month_few" : "%d개월",
+        "num_month_many" : "%d개월",
+        "num_month_one" : "%d개월",
+        "num_month_other" : "%d개월",
+        "num_month_two" : "%d개월",
+        "num_month_zero" : "%d개월",
         "num_months_short" : "%d월",
         "num_week_few" : "%d주",
         "num_week_many" : "%d주",
@@ -2944,6 +1590,54 @@
         "year_short" : "년",
         "yearly" : "매년"
       },
+      "lt" : {
+        "annual" : "metinis",
+        "annual_short" : "m",
+        "annually" : "kasmet",
+        "daily" : "kasdien",
+        "day" : "diena",
+        "day_short" : "d",
+        "free_price" : "nemokamai",
+        "lifetime" : "visam gyvenimui",
+        "month" : "mėnuo",
+        "month_short" : "mėn",
+        "monthly" : "kas mėnesį",
+        "num_day_few" : "%d dienos",
+        "num_day_many" : "%d dienos",
+        "num_day_one" : "%d diena",
+        "num_day_other" : "%d dienų",
+        "num_day_two" : "%d dienos",
+        "num_day_zero" : "%d dienų",
+        "num_days_short" : "%dd",
+        "num_month_few" : "%d mėnesiai",
+        "num_month_many" : "%d mėnesio",
+        "num_month_one" : "%d mėnuo",
+        "num_month_other" : "%d mėnesių",
+        "num_month_two" : "%d mėnesiai",
+        "num_month_zero" : "%d mėnesių",
+        "num_months_short" : "%dmėn",
+        "num_week_few" : "%d savaitės",
+        "num_week_many" : "%d savaitės",
+        "num_week_one" : "%d savaitė",
+        "num_week_other" : "%d savaičių",
+        "num_week_two" : "%d savaitės",
+        "num_week_zero" : "%d savaičių",
+        "num_weeks_short" : "%dsav",
+        "num_year_few" : "%d metai",
+        "num_year_many" : "%d metų",
+        "num_year_one" : "%d metai",
+        "num_year_other" : "%d metų",
+        "num_year_two" : "%d metai",
+        "num_year_zero" : "%d metų",
+        "num_years_short" : "%dm",
+        "percent" : "%d%%",
+        "week" : "savaitė",
+        "week_short" : "sav",
+        "weekly" : "kas savaitę",
+        "year" : "metai",
+        "year_short" : "m",
+        "yearly" : "kasmet"
+      },
       "ms" : {
         "annual" : "tahunan",
         "annual_short" : "thn",
@@ -2952,6 +1646,7 @@
         "day" : "hari",
         "day_short" : "hari",
         "free_price" : "percuma",
+        "lifetime" : "seumur hidup",
         "month" : "bulan",
         "month_short" : "bln",
         "monthly" : "bulanan",
@@ -2999,6 +1694,7 @@
         "day" : "dag",
         "day_short" : "dag",
         "free_price" : "gratis",
+        "lifetime" : "livstid",
         "month" : "måned",
         "month_short" : "mnd",
         "monthly" : "månedlig",
@@ -3046,6 +1742,7 @@
         "day" : "dag",
         "day_short" : "dag",
         "free_price" : "gratis",
+        "lifetime" : "levenslang",
         "month" : "maand",
         "month_short" : "mnd",
         "monthly" : "maandelijks",
@@ -3093,6 +1790,7 @@
         "day" : "dag",
         "day_short" : "dag",
         "free_price" : "gratis",
+        "lifetime" : "livstid",
         "month" : "måned",
         "month_short" : "mnd",
         "monthly" : "månedlig",
@@ -3110,13 +1808,13 @@
         "num_month_two" : "%d måneder",
         "num_month_zero" : "%d måned",
         "num_months_short" : "%dmnd",
-        "num_week_few" : "%d uker",
-        "num_week_many" : "%d uker",
-        "num_week_one" : "%d uke",
-        "num_week_other" : "%d uker",
-        "num_week_two" : "%d uker",
-        "num_week_zero" : "%d uke",
-        "num_weeks_short" : "%du",
+        "num_week_few" : "%d veker",
+        "num_week_many" : "%d veker",
+        "num_week_one" : "%d veke",
+        "num_week_other" : "%d veker",
+        "num_week_two" : "%d veker",
+        "num_week_zero" : "%d veker",
+        "num_weeks_short" : "%dv",
         "num_year_few" : "%d år",
         "num_year_many" : "%d år",
         "num_year_one" : "%d år",
@@ -3125,9 +1823,9 @@
         "num_year_zero" : "%d år",
         "num_years_short" : "%då",
         "percent" : "%d%%",
-        "week" : "uke",
-        "week_short" : "u",
-        "weekly" : "ukentlig",
+        "week" : "veke",
+        "week_short" : "v",
+        "weekly" : "vekeleg",
         "year" : "år",
         "year_short" : "år",
         "yearly" : "årlig"
@@ -3140,6 +1838,7 @@
         "day" : "dag",
         "day_short" : "dag",
         "free_price" : "gratis",
+        "lifetime" : "livstid",
         "month" : "måned",
         "month_short" : "mnd",
         "monthly" : "månedlig",
@@ -3187,6 +1886,7 @@
         "day" : "dzień",
         "day_short" : "dz",
         "free_price" : "za darmo",
+        "lifetime" : "na zawsze",
         "month" : "miesiąc",
         "month_short" : "mies",
         "monthly" : "miesięcznie",
@@ -3234,6 +1934,7 @@
         "day" : "dia",
         "day_short" : "dia",
         "free_price" : "grátis",
+        "lifetime" : "vitalício",
         "month" : "mês",
         "month_short" : "mês",
         "monthly" : "mensal",
@@ -3281,6 +1982,7 @@
         "day" : "dia",
         "day_short" : "dia",
         "free_price" : "grátis",
+        "lifetime" : "vitalício",
         "month" : "mês",
         "month_short" : "mês",
         "monthly" : "mensal",
@@ -3328,6 +2030,7 @@
         "day" : "zi",
         "day_short" : "zi",
         "free_price" : "gratuit",
+        "lifetime" : "pe viață",
         "month" : "lună",
         "month_short" : "lună",
         "monthly" : "lunar",
@@ -3375,6 +2078,7 @@
         "day" : "день",
         "day_short" : "д",
         "free_price" : "бесплатно",
+        "lifetime" : "навсегда",
         "month" : "месяц",
         "month_short" : "мес",
         "monthly" : "ежемесячно",
@@ -3422,6 +2126,7 @@
         "day" : "deň",
         "day_short" : "d",
         "free_price" : "zadarmo",
+        "lifetime" : "doživotne",
         "month" : "mesiac",
         "month_short" : "mes",
         "monthly" : "mesačne",
@@ -3469,6 +2174,7 @@
         "day" : "dan",
         "day_short" : "d",
         "free_price" : "brezplačno",
+        "lifetime" : "za vedno",
         "month" : "mesec",
         "month_short" : "mes",
         "monthly" : "mesečno",
@@ -3516,6 +2222,7 @@
         "day" : "дан",
         "day_short" : "дан",
         "free_price" : "бесплатно",
+        "lifetime" : "заувек",
         "month" : "месец",
         "month_short" : "мес",
         "monthly" : "месечно",
@@ -3563,6 +2270,7 @@
         "day" : "dan",
         "day_short" : "dan",
         "free_price" : "besplatno",
+        "lifetime" : "zauvek",
         "month" : "mesec",
         "month_short" : "mes",
         "monthly" : "mesečno",
@@ -3610,6 +2318,7 @@
         "day" : "dag",
         "day_short" : "dag",
         "free_price" : "gratis",
+        "lifetime" : "livstid",
         "month" : "månad",
         "month_short" : "mån",
         "monthly" : "månadsvis",
@@ -3657,6 +2366,7 @@
         "day" : "วัน",
         "day_short" : "วัน",
         "free_price" : "ฟรี",
+        "lifetime" : "ตลอดชีพ",
         "month" : "เดือน",
         "month_short" : "ด.",
         "monthly" : "รายเดือน",
@@ -3704,6 +2414,7 @@
         "day" : "gün",
         "day_short" : "gün",
         "free_price" : "ücretsiz",
+        "lifetime" : "ömür boyu",
         "month" : "ay",
         "month_short" : "ay",
         "monthly" : "aylık",
@@ -3751,6 +2462,7 @@
         "day" : "день",
         "day_short" : "д",
         "free_price" : "безплатно",
+        "lifetime" : "назавжди",
         "month" : "місяць",
         "month_short" : "міс",
         "monthly" : "щомісяця",
@@ -3798,6 +2510,7 @@
         "day" : "ngày",
         "day_short" : "ngày",
         "free_price" : "miễn phí",
+        "lifetime" : "trọn đời",
         "month" : "tháng",
         "month_short" : "th",
         "monthly" : "hàng tháng",
@@ -3845,6 +2558,7 @@
         "day" : "天",
         "day_short" : "天",
         "free_price" : "免费",
+        "lifetime" : "终身",
         "month" : "月",
         "month_short" : "月",
         "monthly" : "每月",
@@ -3855,12 +2569,12 @@
         "num_day_two" : "%d天",
         "num_day_zero" : "%d天",
         "num_days_short" : "%d天",
-        "num_month_few" : "%d月",
-        "num_month_many" : "%d月",
-        "num_month_one" : "%d月",
-        "num_month_other" : "%d月",
-        "num_month_two" : "%d月",
-        "num_month_zero" : "%d月",
+        "num_month_few" : "%d个月",
+        "num_month_many" : "%d个月",
+        "num_month_one" : "%d个月",
+        "num_month_other" : "%d个月",
+        "num_month_two" : "%d个月",
+        "num_month_zero" : "%d个月",
         "num_months_short" : "%d月",
         "num_week_few" : "%d周",
         "num_week_many" : "%d周",
@@ -3892,36 +2606,37 @@
         "day" : "天",
         "day_short" : "天",
         "free_price" : "免費",
+        "lifetime" : "終身",
         "month" : "月",
         "month_short" : "月",
         "monthly" : "每月",
-        "num_day_few" : "%d days",
-        "num_day_many" : "%d days",
-        "num_day_one" : "%d day",
-        "num_day_other" : "%d days",
-        "num_day_two" : "%d days",
-        "num_day_zero" : "%d day",
+        "num_day_few" : "%d天",
+        "num_day_many" : "%d天",
+        "num_day_one" : "%d天",
+        "num_day_other" : "%d天",
+        "num_day_two" : "%d天",
+        "num_day_zero" : "%d天",
         "num_days_short" : "%d天",
-        "num_month_few" : "%d months",
-        "num_month_many" : "%d months",
-        "num_month_one" : "%d month",
-        "num_month_other" : "%d months",
-        "num_month_two" : "%d months",
-        "num_month_zero" : "%d month",
+        "num_month_few" : "%d個月",
+        "num_month_many" : "%d個月",
+        "num_month_one" : "%d個月",
+        "num_month_other" : "%d個月",
+        "num_month_two" : "%d個月",
+        "num_month_zero" : "%d個月",
         "num_months_short" : "%d月",
-        "num_week_few" : "%d weeks",
-        "num_week_many" : "%d weeks",
-        "num_week_one" : "%d week",
-        "num_week_other" : "%d weeks",
-        "num_week_two" : "%d weeks",
-        "num_week_zero" : "%d week",
+        "num_week_few" : "%d週",
+        "num_week_many" : "%d週",
+        "num_week_one" : "%d週",
+        "num_week_other" : "%d週",
+        "num_week_two" : "%d週",
+        "num_week_zero" : "%d週",
         "num_weeks_short" : "%d週",
-        "num_year_few" : "%d years",
-        "num_year_many" : "%d years",
-        "num_year_one" : "%d year",
-        "num_year_other" : "%d years",
-        "num_year_two" : "%d years",
-        "num_year_zero" : "%d year",
+        "num_year_few" : "%d年",
+        "num_year_many" : "%d年",
+        "num_year_one" : "%d年",
+        "num_year_other" : "%d年",
+        "num_year_two" : "%d年",
+        "num_year_zero" : "%d年",
         "num_years_short" : "%d年",
         "percent" : "%d%%",
         "week" : "週",
@@ -3937,7 +2652,11 @@
 
       },
       "variable_compatibility_map" : {
-
+        "product.offer_price_with_zero" : "product.offer_price",
+        "product.offer_price_with_zero_per_day" : "product.offer_price_per_day",
+        "product.offer_price_with_zero_per_month" : "product.offer_price_per_month",
+        "product.offer_price_with_zero_per_week" : "product.offer_price_per_week",
+        "product.offer_price_with_zero_per_year" : "product.offer_price_per_year"
       }
     }
   }

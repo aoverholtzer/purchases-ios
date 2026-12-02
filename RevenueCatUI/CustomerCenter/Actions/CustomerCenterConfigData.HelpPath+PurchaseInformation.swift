@@ -17,71 +17,124 @@ import Foundation
 extension Array<CustomerCenterConfigData.HelpPath> {
     func relevantPaths(
         for purchaseInformation: PurchaseInformation?,
-        allowMissingPurchase: Bool
+        allowMissingPurchase: Bool,
+        localization: CustomerCenterConfigData.Localization = .default
     ) -> [CustomerCenterConfigData.HelpPath] {
-        guard let purchaseInformation else {
-            return filter {
-                $0.type == .missingPurchase
-                    || $0.type == .customAction
-                    || $0.type == .customUrl
+        filter { $0.hiddenReason(for: purchaseInformation, allowMissingPurchase: allowMissingPurchase) == nil }
+            .map { path in
+                guard let purchaseInformation else { return path }
+                return path.resubscribeVariantIfNeeded(for: purchaseInformation, localization: localization)
             }
+    }
+}
+
+extension CustomerCenterConfigData.HelpPath {
+
+    /// A nil reason means the path is available. Rendering and preview diagnostics share this decision.
+    func hiddenReason(for purchase: PurchaseInformation?, allowMissingPurchase: Bool) -> String? {
+        guard let purchase else {
+            return type == .missingPurchase || type == .customAction || type == .customUrl
+                ? nil : "No purchase selected"
         }
-
-        return filter {
-            // we don't show missing purchase when a purchase is selected
-            if !allowMissingPurchase && $0.type == .missingPurchase {
-                return false
-            }
-
-            let isNonAppStorePurchase = purchaseInformation.store != .appStore
-            let isAppStoreOnlyPath = $0.type.isAppStoreOnly
-
-            // skip AppStore only paths if the purchase is not from App Store
-            if isNonAppStorePurchase && isAppStoreOnlyPath {
-                return false
-            }
-
-            if $0.type == .cancel {
-                // don't show cancel if there's no URL
-                if isNonAppStorePurchase {
-                    return purchaseInformation.managementURL != nil
-                }
-
-                return purchaseInformation.isAppStoreRenewableSubscription
-                    && !purchaseInformation.isCancelled
-                    && purchaseInformation.renewalDate != nil
-            }
-
-            // if it's refundRequest, it cannot be free nor within trial period
-            // if it has a refundDuration, check it's still valid
-            if $0.type == .refundRequest {
-                return purchaseInformation.pricePaid != .free
-                && !purchaseInformation.isTrial
-                && $0.refundWindowDuration?.isWithin(purchaseInformation) ?? true
-            }
-
-            // can't change plans if it's not an active subscription
-            if $0.type == .changePlans {
-                if !purchaseInformation.isAppStoreRenewableSubscription
-                    || purchaseInformation.isLifetime
-                    || purchaseInformation.isExpired {
-                    return false
-                }
-            }
-
-            return true
+        if !allowMissingPurchase && type == .missingPurchase { return "Purchase already selected" }
+        if type.requiresPurchaseOwnership, let reason = purchase.ownershipType?.notOwnedByCustomerReason {
+            return reason
+        }
+        if purchase.store != .appStore && type.isAppStoreOnly { return "Requires an App Store purchase" }
+        switch type {
+        case .cancel:
+            return cancellationHiddenReason(for: purchase)
+        case .refundRequest:
+            return refundHiddenReason(for: purchase)
+        case .changePlans:
+            return !purchase.isAppStoreRenewableSubscription || purchase.isLifetime || purchase.isExpired
+                ? "Requires an active renewable subscription" : nil
+        default:
+            return nil
         }
     }
+
+    private func cancellationHiddenReason(for purchase: PurchaseInformation) -> String? {
+        if purchase.ownershipType == .assigned { return purchase.ownershipType?.notOwnedByCustomerReason }
+        if purchase.store != .appStore {
+            return purchase.managementURL == nil ? "No management URL" : nil
+        }
+        if !purchase.isAppStoreRenewableSubscription { return "No renewable subscription" }
+        if purchase.isExpired { return "Subscription expired" }
+        return !purchase.isCancelled && purchase.renewalDate == nil ? "No renewal date" : nil
+    }
+
+    private func refundHiddenReason(for purchase: PurchaseInformation) -> String? {
+        if purchase.pricePaid == .free { return "Free purchase" }
+        if purchase.isTrial { return "Trial purchase" }
+        return refundWindowDuration?.isWithin(purchase) == false ? "Refund window exceeded" : nil
+    }
+
+    /// Cancelling is meaningless once the customer already cancelled, so the same path becomes
+    /// the way back in. The survey and the offer belong to churn, not to returning.
+    func resubscribeVariantIfNeeded(
+        for purchaseInformation: PurchaseInformation,
+        localization: CustomerCenterConfigData.Localization
+    ) -> CustomerCenterConfigData.HelpPath {
+        guard self.type == .cancel,
+              purchaseInformation.isCancelled,
+              !purchaseInformation.isExpired else {
+            return self
+        }
+
+        return CustomerCenterConfigData.HelpPath(
+            id: self.id,
+            title: localization[.resubscribe],
+            url: self.url,
+            openMethod: self.openMethod,
+            type: self.type,
+            detail: nil,
+            refundWindowDuration: self.refundWindowDuration,
+            customActionIdentifier: self.customActionIdentifier
+        )
+    }
+}
+
+private extension PurchaseOwnershipType {
+
+    /// Why the customer doesn't own this purchase, or nil if they do (or ownership can't be determined).
+    var notOwnedByCustomerReason: String? {
+        switch self {
+        case .familyShared:
+            return "Family-shared purchase"
+        case .assigned:
+            return "Organization-assigned purchase"
+        case .purchased, .unknown:
+            return nil
+        @unknown default:
+            return nil
+        }
+    }
+
 }
 
 private extension CustomerCenterConfigData.HelpPath.PathType {
 
-    var isAppStoreOnly: Bool {
+    /// Whether the App Store rejects this action unless the customer owns the purchase.
+    var requiresPurchaseOwnership: Bool {
         switch self {
-        case .cancel, .customUrl, .customAction:
+        case .refundRequest, .changePlans:
+            return true
+
+        case .cancel, .customUrl, .customAction, .missingPurchase, .unknown:
             return false
 
-        case .changePlans, .refundRequest, .missingPurchase, .unknown:
+        @unknown default:
+            return false
+        }
+    }
+
+    var isAppStoreOnly: Bool {
+        switch self {
+        case .cancel, .customUrl, .customAction, .missingPurchase:
+            return false
+
+        case .changePlans, .refundRequest, .unknown:
             return true
 
         @unknown default:

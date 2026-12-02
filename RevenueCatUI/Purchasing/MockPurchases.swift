@@ -22,18 +22,31 @@ final class MockPurchases: PaywallPurchasesType, @unchecked Sendable {
 
     typealias CustomerInfoBlock = @Sendable () async throws -> CustomerInfo
     typealias PurchaseBlock = @Sendable (Package, PromotionalOffer?, PaywallEvent?) async throws -> PurchaseResultData
+    typealias ContextAwarePurchaseBlock = @Sendable (
+        Package,
+        PromotionalOffer?,
+        PaywallEvent?,
+        PresentationContext?
+    ) async throws -> PurchaseResultData
     typealias RestoreBlock = @Sendable () async throws -> CustomerInfo
     typealias TrackEventBlock = @Sendable (PaywallEvent) async -> Void
 
     private let customerInfoBlock: CustomerInfoBlock
-    private let purchaseBlock: PurchaseBlock
+    private let purchaseBlock: ContextAwarePurchaseBlock
     private let restoreBlock: RestoreBlock
     private let trackEventBlock: TrackEventBlock
     private let _purchasesAreCompletedBy: PurchasesAreCompletedBy
     let preferredLocales: [String]
     let preferredLocaleOverride: String?
+    var appUserID: String { self.appUserIDProvider() }
+    var appUserIDProvider: @Sendable () -> String = { "" }
     var isUIPreviewMode = false
     var remoteConfigEnabled = false
+
+    let configuredStoreEnvironment = ConfiguredStoreEnvironment(
+        apiKey: "test_",
+        storeFrontCountryCode: nil
+    )
 
     var purchasesAreCompletedBy: PurchasesAreCompletedBy {
         get { return _purchasesAreCompletedBy }
@@ -65,7 +78,7 @@ final class MockPurchases: PaywallPurchasesType, @unchecked Sendable {
 
     let subscriptionHistoryTracker = SubscriptionHistoryTracker()
 
-    init(
+    convenience init(
         purchasesAreCompletedBy: PurchasesAreCompletedBy = .revenueCat,
         preferredLocales: [String] = ["en_US"],
         preferredLocaleOverride: String? = nil,
@@ -74,7 +87,29 @@ final class MockPurchases: PaywallPurchasesType, @unchecked Sendable {
         trackEvent: @escaping TrackEventBlock,
         customerInfo: @escaping CustomerInfoBlock
     ) {
-        self.purchaseBlock = purchase
+        self.init(
+            purchasesAreCompletedBy: purchasesAreCompletedBy,
+            preferredLocales: preferredLocales,
+            preferredLocaleOverride: preferredLocaleOverride,
+            purchaseWithContext: { package, promotionalOffer, paywallEvent, _ in
+                try await purchase(package, promotionalOffer, paywallEvent)
+            },
+            restorePurchases: restorePurchases,
+            trackEvent: trackEvent,
+            customerInfo: customerInfo
+        )
+    }
+
+    fileprivate init(
+        purchasesAreCompletedBy: PurchasesAreCompletedBy,
+        preferredLocales: [String],
+        preferredLocaleOverride: String?,
+        purchaseWithContext: @escaping ContextAwarePurchaseBlock,
+        restorePurchases: @escaping RestoreBlock,
+        trackEvent: @escaping TrackEventBlock,
+        customerInfo: @escaping CustomerInfoBlock
+    ) {
+        self.purchaseBlock = purchaseWithContext
         self.restoreBlock = restorePurchases
         self.trackEventBlock = trackEvent
         self.customerInfoBlock = customerInfo
@@ -88,14 +123,58 @@ final class MockPurchases: PaywallPurchasesType, @unchecked Sendable {
     }
 
     private(set) var lastPurchasePaywallEvent: PaywallEvent?
+    private(set) var lastPresentationContext: PresentationContext?
 
     func purchase(
         package: Package,
         promotionalOffer: PromotionalOffer?,
-        paywallEvent: PaywallEvent?
+        paywallEvent: PaywallEvent?,
+        presentationContext: PresentationContext?
     ) async throws -> PurchaseResultData {
         self.lastPurchasePaywallEvent = paywallEvent
-        return try await self.purchaseBlock(package, promotionalOffer, paywallEvent)
+        self.lastPresentationContext = presentationContext
+        return try await self.purchaseBlock(package, promotionalOffer, paywallEvent, presentationContext)
+    }
+
+    var hostedCheckoutBlock: (
+        @Sendable (Package, PaywallEvent?, HostedCheckoutSession?) async -> HostedCheckoutStartResult
+    )?
+    private(set) var lastHostedCheckoutPaywallEvent: PaywallEvent?
+
+    func startHostedCheckout(package: Package,
+                             paywallEvent: PaywallEvent?,
+                             previousSession: HostedCheckoutSession?) async -> HostedCheckoutStartResult {
+        self.lastHostedCheckoutPaywallEvent = paywallEvent
+
+        guard let block = self.hostedCheckoutBlock else { return .failed }
+
+        return await block(package, paywallEvent, previousSession)
+    }
+
+    var hostedCheckoutPollBlock: (@Sendable (HostedCheckoutSessionID) async -> HostedCheckoutPollResult)?
+
+    /// Like the SDK, returns the `CustomerInfo` only for a product the customer owns, and none when it cannot be
+    /// fetched.
+    func pollHostedCheckout(sessionID: HostedCheckoutSessionID) async -> (result: HostedCheckoutPollResult,
+                                                                          customerInfo: CustomerInfo?) {
+        guard let block = self.hostedCheckoutPollBlock else { return (.undetermined, nil) }
+
+        let result = await block(sessionID)
+        switch result {
+        case .succeeded, .alreadyPurchased:
+            return (result, try? await self.customerInfo())
+        case .failed, .undetermined:
+            return (result, nil)
+        }
+    }
+
+    var useExternalPurchaseCustomLinks = false
+    var externalPurchaseLinkBlock: (@Sendable () async -> ExternalPurchaseLinkResult)?
+
+    func prepareExternalPurchaseLink() async -> ExternalPurchaseLinkResult {
+        guard let block = self.externalPurchaseLinkBlock else { return .proceed(externalPurchaseTokenID: nil) }
+
+        return await block()
     }
 
     func restorePurchases() async throws -> CustomerInfo {
@@ -163,23 +242,33 @@ extension PaywallPurchasesType {
         let mapped = MockPurchases(
             purchasesAreCompletedBy: self.purchasesAreCompletedBy,
             preferredLocales: self.preferredLocales,
-            preferredLocaleOverride: self.preferredLocaleOverride
-        ) { package, promotionalOffer, paywallEvent in
-            try await purchase({ pkg, offer, event in
-                try await self.purchase(package: pkg, promotionalOffer: offer, paywallEvent: event)
-            })(package, promotionalOffer, paywallEvent)
-        } restorePurchases: {
-            try await restore(self.restorePurchases)()
-        } trackEvent: { event in
-            await self.track(paywallEvent: event)
-        } customerInfo: {
-            try await self.customerInfo()
-        }
+            preferredLocaleOverride: self.preferredLocaleOverride,
+            purchaseWithContext: { package, promotionalOffer, paywallEvent, presentationContext in
+                try await purchase({ pkg, offer, event in
+                    try await self.purchase(
+                        package: pkg,
+                        promotionalOffer: offer,
+                        paywallEvent: event,
+                        presentationContext: presentationContext
+                    )
+                })(package, promotionalOffer, paywallEvent)
+            },
+            restorePurchases: { try await restore(self.restorePurchases)() },
+            trackEvent: { event in await self.track(paywallEvent: event) },
+            customerInfo: { try await self.customerInfo() }
+        )
 
+        mapped.appUserIDProvider = { self.appUserID }
         mapped.cachedOfferings = self.cachedOfferings
         mapped.offeringsBlock = { try await self.offerings() }
         mapped.isUIPreviewMode = self.isUIPreviewMode
         mapped.remoteConfigEnabled = self.remoteConfigEnabled
+        mapped.hostedCheckoutBlock = {
+            await self.startHostedCheckout(package: $0, paywallEvent: $1, previousSession: $2)
+        }
+        mapped.hostedCheckoutPollBlock = { await self.pollHostedCheckout(sessionID: $0).result }
+        mapped.useExternalPurchaseCustomLinks = self.useExternalPurchaseCustomLinks
+        mapped.externalPurchaseLinkBlock = { await self.prepareExternalPurchaseLink() }
         #if !os(tvOS)
         mapped.workflowBlock = { try await self.workflow(forOfferingIdentifier: $0) }
         mapped.cachedWorkflowBlock = { self.cachedWorkflow(forOfferingIdentifier: $0) }
@@ -196,21 +285,31 @@ extension PaywallPurchasesType {
         let mapped = MockPurchases(
             purchasesAreCompletedBy: self.purchasesAreCompletedBy,
             preferredLocales: self.preferredLocales,
-            preferredLocaleOverride: self.preferredLocaleOverride
-        ) { package, promotionalOffer, paywallEvent in
-            try await self.purchase(package: package, promotionalOffer: promotionalOffer, paywallEvent: paywallEvent)
-        } restorePurchases: {
-            try await self.restorePurchases()
-        } trackEvent: { event in
-            await trackEvent(self.track(paywallEvent:))(event)
-        } customerInfo: {
-            try await self.customerInfo()
-        }
+            preferredLocaleOverride: self.preferredLocaleOverride,
+            purchaseWithContext: { package, promotionalOffer, paywallEvent, presentationContext in
+                try await self.purchase(
+                    package: package,
+                    promotionalOffer: promotionalOffer,
+                    paywallEvent: paywallEvent,
+                    presentationContext: presentationContext
+                )
+            },
+            restorePurchases: { try await self.restorePurchases() },
+            trackEvent: { event in await trackEvent(self.track(paywallEvent:))(event) },
+            customerInfo: { try await self.customerInfo() }
+        )
 
+        mapped.appUserIDProvider = { self.appUserID }
         mapped.cachedOfferings = self.cachedOfferings
         mapped.offeringsBlock = { try await self.offerings() }
         mapped.isUIPreviewMode = self.isUIPreviewMode
         mapped.remoteConfigEnabled = self.remoteConfigEnabled
+        mapped.hostedCheckoutBlock = {
+            await self.startHostedCheckout(package: $0, paywallEvent: $1, previousSession: $2)
+        }
+        mapped.hostedCheckoutPollBlock = { await self.pollHostedCheckout(sessionID: $0).result }
+        mapped.useExternalPurchaseCustomLinks = self.useExternalPurchaseCustomLinks
+        mapped.externalPurchaseLinkBlock = { await self.prepareExternalPurchaseLink() }
         #if !os(tvOS)
         mapped.workflowBlock = { try await self.workflow(forOfferingIdentifier: $0) }
         mapped.cachedWorkflowBlock = { self.cachedWorkflow(forOfferingIdentifier: $0) }

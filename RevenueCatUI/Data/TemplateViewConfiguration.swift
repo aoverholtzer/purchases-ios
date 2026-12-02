@@ -50,8 +50,7 @@ extension TemplateViewConfiguration {
 
         let content: RevenueCat.Package
         let localization: ProcessedLocalizedConfiguration
-        let currentlySubscribed: Bool
-        let discountRelativeToMostExpensivePerMonth: Double?
+        let discountRelativeToMostExpensivePerMonth: Decimal?
 
     }
 
@@ -156,7 +155,6 @@ extension TemplateViewConfiguration.PackageConfiguration {
     // swiftlint:disable:next function_parameter_count
     static func create(
         with packages: [RevenueCat.Package],
-        activelySubscribedProductIdentifiers: Set<String>,
         filter: [String],
         default: String?,
         localization: PaywallData.LocalizedConfiguration?,
@@ -189,7 +187,6 @@ extension TemplateViewConfiguration.PackageConfiguration {
 
         return try Self.create(
             with: packages,
-            activelySubscribedProductIdentifiers: activelySubscribedProductIdentifiers,
             parameters: parameters,
             locale: locale,
             showZeroDecimalPlacePrices: showZeroDecimalPlacePrices
@@ -201,7 +198,6 @@ extension TemplateViewConfiguration.PackageConfiguration {
     // swiftlint:disable:next function_body_length
     private static func create(
         with packages: [RevenueCat.Package],
-        activelySubscribedProductIdentifiers: Set<String>,
         parameters: Parameters,
         locale: Locale,
         showZeroDecimalPlacePrices: Bool
@@ -211,7 +207,6 @@ extension TemplateViewConfiguration.PackageConfiguration {
             let filteredPackages = Self.processPackages(
                 from: packages,
                 filter: filter,
-                activelySubscribedProductIdentifiers: activelySubscribedProductIdentifiers,
                 localization: localization,
                 locale: locale,
                 showZeroDecimalPlacePrices: showZeroDecimalPlacePrices
@@ -247,7 +242,6 @@ extension TemplateViewConfiguration.PackageConfiguration {
                 let filteredPackages = Self.processPackages(
                     from: packages,
                     filter: tier.packages,
-                    activelySubscribedProductIdentifiers: activelySubscribedProductIdentifiers,
                     localization: localization,
                     locale: locale,
                     showZeroDecimalPlacePrices: showZeroDecimalPlacePrices
@@ -291,11 +285,9 @@ extension TemplateViewConfiguration.PackageConfiguration {
         }
     }
 
-    // swiftlint:disable:next function_parameter_count
     private static func processPackages(
         from packages: [RevenueCat.Package],
         filter: [String],
-        activelySubscribedProductIdentifiers: Set<String>,
         localization: PaywallData.LocalizedConfiguration,
         locale: Locale,
         showZeroDecimalPlacePrices: Bool
@@ -305,8 +297,7 @@ extension TemplateViewConfiguration.PackageConfiguration {
 
         return filtered
             .map { package in
-                let discount = Self.discount(
-                    from: package.storeProduct.pricePerMonth?.doubleValue,
+                let discount = package.storeProduct.pricePerMonthForDiscount?.discount(
                     relativeTo: mostExpensivePricePerMonth
                 )
 
@@ -318,37 +309,16 @@ extension TemplateViewConfiguration.PackageConfiguration {
                                        showZeroDecimalPlacePrices: showZeroDecimalPlacePrices),
                         locale: locale
                     ),
-                    currentlySubscribed: activelySubscribedProductIdentifiers.contains(
-                        package.storeProduct.productIdentifier
-                    ),
                     discountRelativeToMostExpensivePerMonth: discount
                 )
             }
     }
 
-    private static func mostExpensivePricePerMonth(in packages: [Package]) -> Double? {
+    private static func mostExpensivePricePerMonth(in packages: [Package]) -> StoreProduct.MonthlyPrice? {
         return packages
             .lazy
-            .map(\.storeProduct)
-            .compactMap { product in
-                product.pricePerMonth.map {
-                    return (
-                        product: product,
-                        pricePerMonth: $0
-                    )
-                }
-            }
-            .max { productA, productB in
-                return productA.pricePerMonth.doubleValue < productB.pricePerMonth.doubleValue
-            }
-            .map(\.pricePerMonth.doubleValue)
-    }
-
-    private static func discount(from pricePerMonth: Double?, relativeTo mostExpensive: Double?) -> Double? {
-        guard let pricePerMonth, let mostExpensive else { return nil }
-        guard pricePerMonth < mostExpensive else { return nil }
-
-        return (mostExpensive - pricePerMonth) / mostExpensive
+            .compactMap(\.storeProduct.pricePerMonthForDiscount)
+            .max()
     }
 
 }

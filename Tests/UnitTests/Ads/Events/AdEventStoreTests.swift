@@ -13,7 +13,7 @@
 
 import Foundation
 import Nimble
-@_spi(Internal) @_spi(Experimental) @testable import RevenueCat
+@_spi(Internal) @testable import RevenueCat
 import XCTest
 
 @available(iOS 15.0, tvOS 15.0, macOS 12.0, watchOS 8.0, *)
@@ -70,30 +70,42 @@ class AdEventStoreTests: TestCase {
     // - MARK: store and fetch
 
     func testFetchWithEmptyStore() async {
-        let events = await self.store.fetch(1)
-        expect(events).to(beEmpty())
+        let batch = await self.store.fetch(1)
+        expect(batch.events).to(beEmpty())
+        expect(batch.consumedLineCount) == 0
     }
 
     func testFetchingLineWithError() async throws {
         try await self.handler.append(line: "this is not an event")
 
-        let events = await self.store.fetch(1)
-        expect(events).to(beEmpty())
+        let batch = await self.store.fetch(1)
+        expect(batch.events).to(beEmpty())
+        expect(batch.consumedLineCount) == 1
+    }
+
+    func testFetchingOnlyMalformedLines() async throws {
+        try await self.handler.append(line: "this is not an event")
+        try await self.handler.append(line: "this is not an event either")
+
+        let batch = await self.store.fetch(10)
+        expect(batch.events).to(beEmpty())
+        expect(batch.consumedLineCount) == 2
     }
 
     func testStoreOneEvent() async throws {
         let event: StoredAdEvent = .randomDisplayedEvent()
         await self.store.store(event)
 
-        let events = await self.store.fetch(1)
-        expect(events) == [event]
+        let batch = await self.store.fetch(10)
+        expect(batch.events) == [event]
+        expect(batch.consumedLineCount) == 1
     }
 
     func testFetchEventsDoesNotRemoveEvents() async {
         await self.store.store(.randomDisplayedEvent())
 
-        let eventsBeforeFetching = await self.store.fetch(1)
-        let eventsAfterFetching = await self.store.fetch(1)
+        let eventsBeforeFetching = await self.store.fetch(1).events
+        let eventsAfterFetching = await self.store.fetch(1).events
 
         expect(eventsBeforeFetching).toNot(beEmpty())
         expect(eventsAfterFetching).toNot(beEmpty())
@@ -106,7 +118,7 @@ class AdEventStoreTests: TestCase {
         await self.store.store(event1)
         await self.store.store(event2)
 
-        let events = await self.store.fetch(2)
+        let events = await self.store.fetch(2).events
         expect(events) == [event1, event2]
     }
 
@@ -117,7 +129,7 @@ class AdEventStoreTests: TestCase {
         await self.store.store(.randomDisplayedEvent())
         await self.store.store(.randomDisplayedEvent())
 
-        let events = await self.store.fetch(1)
+        let events = await self.store.fetch(1).events
         expect(events) == [event]
     }
 
@@ -128,8 +140,49 @@ class AdEventStoreTests: TestCase {
         try await self.handler.append(line: "not an event")
         await self.store.store(.randomDisplayedEvent())
 
-        let events = await self.store.fetch(2)
-        expect(events) == [event]
+        let batch = await self.store.fetch(2)
+        expect(batch.events) == [event]
+        expect(batch.consumedLineCount) == 2
+    }
+
+    func testFetchCountsEmptyLines() async throws {
+        let event1: StoredAdEvent = .randomDisplayedEvent()
+        let event2: StoredAdEvent = .randomDisplayedEvent()
+
+        await self.store.store(event1)
+        try await self.handler.append(line: "")
+        await self.store.store(event2)
+
+        let batch = await self.store.fetch(2)
+        expect(batch.events) == [event1]
+        expect(batch.consumedLineCount) == 2
+
+        await self.store.clear(batch.consumedLineCount)
+
+        let remainingEvents = await self.store.fetch(10).events
+        expect(remainingEvents) == [event2]
+    }
+
+    func testFetchReadsEventWithLineSeparatorsAsOneLine() async throws {
+        let event: StoredAdEvent = .randomDisplayedEvent(placement: "home\u{2028}screen\u{0085}")
+        await self.store.store(event)
+
+        let batch = await self.store.fetch(10)
+        expect(batch.events) == [event]
+        expect(batch.consumedLineCount) == 1
+    }
+
+    func testClearAfterFetchingEventWithLineSeparatorKeepsEventStoredAfterFetch() async throws {
+        let event: StoredAdEvent = .randomDisplayedEvent(placement: "home\u{2028}screen")
+        let nextEvent: StoredAdEvent = .randomDisplayedEvent()
+        await self.store.store(event)
+
+        let batch = await self.store.fetch(10)
+        await self.store.store(nextEvent)
+        await self.store.clear(batch.consumedLineCount)
+
+        let remainingEvents = await self.store.fetch(10).events
+        expect(remainingEvents) == [nextEvent]
     }
 
     // - MARK: clear events
@@ -137,7 +190,7 @@ class AdEventStoreTests: TestCase {
     func testClearEmptyStore() async {
         await self.store.clear(1)
 
-        let events = await self.store.fetch(1)
+        let events = await self.store.fetch(1).events
         expect(events).to(beEmpty())
     }
 
@@ -147,7 +200,7 @@ class AdEventStoreTests: TestCase {
         await self.store.store(event)
         await self.store.clear(1)
 
-        let events = await self.store.fetch(1)
+        let events = await self.store.fetch(1).events
         expect(events).to(beEmpty())
     }
 
@@ -164,8 +217,49 @@ class AdEventStoreTests: TestCase {
 
         await self.store.clear(1)
 
-        let events = await self.store.fetch(storedEvents.count)
+        let events = await self.store.fetch(storedEvents.count).events
         expect(events) == Array(storedEvents.dropFirst())
+    }
+
+    func testClearPreservesUnsentEventsWhenUTF8SpansReadChunks() async throws {
+        let container = Self.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: container) }
+
+        let handler = try FileHandler(container.appendingPathComponent("ad_event_store"))
+        let store = AdEventStore(handler: handler)
+        let date = Date(timeIntervalSince1970: 1_780_000_000)
+        let sessionID = UUID()
+        let batchSize = EventsManager.defaultEventBatchSize
+        let events = try (0..<(batchSize + 2)).map { _ in
+            let event = AdEvent.displayed(
+                .init(date: date, captureMethod: .manual),
+                .init(networkName: "GADMAdapterGoogleAdMobAds",
+                      mediatorName: .adMob,
+                      adFormat: .rewarded,
+                      placement: "ホーム画面の動画広告から毎日のログインボーナスを受け取る",
+                      adUnitId: "ca-app-pub-1234567890123456/1234567890",
+                      impressionId: UUID().uuidString)
+            )
+            return try XCTUnwrap(StoredAdEvent(event: event, userID: "user-123", appSessionID: sessionID))
+        }
+
+        for event in events {
+            await store.store(event)
+        }
+
+        let bytes = try await handler.readFile()
+        let chunkSize = 4 * 1024
+        // The localized placement spans the first read boundary regardless of JSON key order.
+        let boundaryByte = try XCTUnwrap(bytes.dropFirst(chunkSize).first)
+        XCTAssertEqual(boundaryByte & 0b1100_0000, 0b1000_0000, "Expected a UTF-8 continuation byte")
+
+        let sentBatch = await store.fetch(batchSize)
+        XCTAssertEqual(sentBatch.events, Array(events.prefix(batchSize)))
+
+        await store.clear(sentBatch.consumedLineCount)
+
+        let remainingEvents = await store.fetch(events.count).events
+        XCTAssertEqual(remainingEvents, Array(events.dropFirst(batchSize)))
     }
 
     func testClearAllEvents() async {
@@ -177,7 +271,7 @@ class AdEventStoreTests: TestCase {
 
         await self.store.clear(count)
 
-        let events = await self.store.fetch(count)
+        let events = await self.store.fetch(count).events
         expect(events).to(beEmpty())
     }
 
@@ -192,7 +286,7 @@ class AdEventStoreTests: TestCase {
 
         await self.store.clear(1)
 
-        let events = await self.store.fetch(3)
+        let events = await self.store.fetch(3).events
         expect(events).to(beEmpty())
 
         expect(self.logger.messages).to(containElementSatisfying {
@@ -204,7 +298,7 @@ class AdEventStoreTests: TestCase {
         let firstEvent: StoredAdEvent = .randomDisplayedEvent()
         await self.store.store(firstEvent)
 
-        let events = await self.store.fetch(1)
+        let events = await self.store.fetch(1).events
         expect(events) == [firstEvent]
 
         // Mock file size to exceed size limit to test cleanup behavior
@@ -215,7 +309,7 @@ class AdEventStoreTests: TestCase {
         await self.store.store(secondEvent)
 
         // After cleanup, only the new event should remain
-        let remainingEvents = await self.store.fetch(2)
+        let remainingEvents = await self.store.fetch(2).events
         expect(remainingEvents) == [secondEvent]
 
         // Verify cleanup was logged
@@ -244,7 +338,7 @@ private extension AdEventStoreTests {
         file: FileString = #file,
         line: UInt = #line
     ) async {
-        let events = await store.fetch(100)
+        let events = await store.fetch(100).events
 
         expect(
             file: file,
@@ -272,11 +366,15 @@ extension AdEvent.CreationData {
 extension AdDisplayed {
 
     static func random() -> Self {
+        return .random(placement: "home_screen")
+    }
+
+    static func random(placement: String) -> Self {
         return .init(
             networkName: "AdMob",
             mediatorName: .appLovin,
             adFormat: .banner,
-            placement: "home_screen",
+            placement: placement,
             adUnitId: "ca-app-pub-\(UUID().uuidString)",
             impressionId: "impression-\(UUID().uuidString)"
         )
@@ -291,6 +389,10 @@ extension AdEvent {
         return .displayed(.random(), .random())
     }
 
+    static func randomDisplayedEvent(placement: String) -> Self {
+        return .displayed(.random(), .random(placement: placement))
+    }
+
 }
 
 @available(iOS 15.0, tvOS 15.0, macOS 12.0, watchOS 8.0, *)
@@ -299,6 +401,12 @@ private extension StoredAdEvent {
     static func randomDisplayedEvent() -> Self {
         let event = AdEvent.randomDisplayedEvent()
         return .init(event: event,
+                     userID: UUID().uuidString,
+                     appSessionID: UUID())!
+    }
+
+    static func randomDisplayedEvent(placement: String) -> Self {
+        return .init(event: AdEvent.randomDisplayedEvent(placement: placement),
                      userID: UUID().uuidString,
                      appSessionID: UUID())!
     }

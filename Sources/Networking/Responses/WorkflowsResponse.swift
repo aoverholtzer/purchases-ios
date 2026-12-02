@@ -54,11 +54,6 @@ import Foundation
 
 }
 
-@_spi(Internal) public enum WorkflowTriggerAction: Equatable, Sendable {
-    case step(stepId: String)
-    case unknown
-}
-
 /// Step `screen_type` classification (returned by the backend under `metadata.screen_type`), used to
 /// decide which workflow steps report a paywall impression.
 @_spi(Internal) public enum WorkflowScreenType {
@@ -72,7 +67,7 @@ import Foundation
 @_spi(Internal) public struct WorkflowStep {
 
     public let id: String
-    let type: String
+    @_spi(Internal) public let type: String
     public let screenId: String?
     @DefaultDecodable.EmptyDictionary
     var paramValues: [String: AnyDecodable]
@@ -86,6 +81,35 @@ import Foundation
     public var stepTriggers: [WorkflowTrigger] { triggers }
     public var stepTriggerActions: [String: WorkflowTriggerAction] { triggerActions }
     let metadata: [String: AnyDecodable]?
+
+    /// Whether this terminal step returns an offering for app-owned presentation.
+    @_spi(Internal) public var isOfferingStep: Bool { self.type == "offering" }
+
+    /// The gate in `param_values.gating`, or `nil` when the key is absent.
+    public var gating: WorkflowStepGating? {
+        guard let value = self.paramValues["gating"] else { return nil }
+        guard case let .object(gate) = value,
+              case let .string(type)? = gate["type"] else { return .invalid }
+
+        switch type {
+        case "soft":
+            return gate["entitlement_identifiers"] == nil ? .soft : .invalid
+        case "hard":
+            guard case let .array(values)? = gate["entitlement_identifiers"] else { return .invalid }
+            let identifiers = values.compactMap { value -> String? in
+                guard case let .string(identifier) = value,
+                      !identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                return identifier
+            }
+            let uniqueIdentifiers = Set(identifiers)
+            guard !identifiers.isEmpty,
+                  identifiers.count == values.count,
+                  uniqueIdentifiers.count == identifiers.count else { return .invalid }
+            return .hard(entitlementIdentifiers: uniqueIdentifiers)
+        default:
+            return .invalid
+        }
+    }
 
     /// The step's `screen_type` from the backend (`metadata.screen_type`). `nil` = untagged (older
     /// workflows), `[]` = tagged with no known type; the distinction drives paywall-event gating (see
@@ -101,9 +125,30 @@ import Foundation
         }
     }
 
+    /// Set on khepri's `<id>~f` fallback copies: the id of the step they were copied from.
+    public var fallbackOriginalStepId: String? { Self.string(self.metadata?[Self.fallbackOriginalStepIdKey]) }
+
+    /// `metadata` first, `param_values` for blobs published before khepri moves them to `metadata`.
+    public var experimentId: String? { self.experimentValueFromMetadataOrParams(Self.experimentIdParam) }
+
+    public var experimentVariant: String? { self.experimentValueFromMetadataOrParams(Self.experimentVariantParam) }
+
+    private func experimentValueFromMetadataOrParams(_ key: String) -> String? {
+        return Self.string(self.metadata?[key]) ?? Self.string(self.paramValues[key])
+    }
+
+    private static func string(_ value: AnyDecodable?) -> String? {
+        guard case let .string(string)? = value else { return nil }
+        return string
+    }
+
+    private static let experimentIdParam = "experiment_id"
+    private static let experimentVariantParam = "experiment_variant"
+    private static let fallbackOriginalStepIdKey = "fallback_original_step_id"
+
     // `paramValues`, `outputs`, and `metadata` carry backend step config that the renderer doesn't
-    // read directly (`metadata` is surfaced only via `stepScreenType`), and are typed with the
-    // internal `AnyDecodable`, so they're defaulted rather than exposed.
+    // read directly (`metadata` via `stepScreenType`, `paramValues` via the experiment
+    // params), and are typed with the internal `AnyDecodable`, so they're defaulted rather than exposed.
     @_spi(Internal) public init(
         id: String,
         type: String,
@@ -134,11 +179,36 @@ import Foundation
     public let assetBaseURL: URL
     public let componentsConfig: PaywallComponentsData.ComponentsConfig
     public let componentsLocalizations: [PaywallComponent.LocaleID: PaywallComponent.LocalizationDictionary]
-    public let defaultLocale: PaywallComponent.LocaleID
+    @DefaultDecodable.EmptyDictionary
+    // swiftlint:disable:next identifier_name
+    var _componentsVideoLocalizations: [PaywallComponent.LocaleID: PaywallComponent.VideoLocalizationDictionary]
+    public var componentsVideoLocalizations: [PaywallComponent.LocaleID: PaywallComponent.VideoLocalizationDictionary] {
+        _componentsVideoLocalizations
+    }
+    @DefaultValue<PaywallComponent.DefaultLocaleFallback>
+    // swiftlint:disable:next identifier_name
+    var _defaultLocale: PaywallComponent.LocaleID
+    public var defaultLocale: PaywallComponent.LocaleID { _defaultLocale }
     @DefaultDecodable.EmptyDictionary
     var config: [String: AnyDecodable]
     public let offeringIdentifier: String?
     public let exitOffers: ExitOffers?
+    @DefaultDecodable.True
+    // swiftlint:disable:next identifier_name
+    var _automaticallyScaleFontSize: Bool
+    public var automaticallyScaleFontSize: Bool { _automaticallyScaleFontSize }
+    /// Whole-map fallback to nil; the offerings path drops entries individually via
+    /// `FailableStateDeclaration`.
+    @IgnoreDecodeErrors<[String: PaywallComponent.StateDeclaration]?>
+    // swiftlint:disable:next identifier_name
+    var _stateDeclarations: [String: PaywallComponent.StateDeclaration]?
+    public var stateDeclarations: [String: PaywallComponent.StateDeclaration]? { _stateDeclarations }
+    /// Keyed by store in the payload (`{ "apple": [...] }`), like the offering paywall's own field.
+    @IgnoreDecodeErrors<PaywallData.ZeroDecimalPlaceCountries?>
+    // swiftlint:disable:next identifier_name
+    var _zeroDecimalPlaceCountries: PaywallData.ZeroDecimalPlaceCountries?
+    /// The storefront country codes that should display whole number prices without decimal places.
+    public var zeroDecimalPlaceCountries: [String] { _zeroDecimalPlaceCountries?.apple ?? [] }
 
     // `config` carries backend screen config the renderer doesn't read and is typed with the
     // internal `AnyDecodable`, so it's defaulted rather than exposed.
@@ -151,7 +221,11 @@ import Foundation
         componentsLocalizations: [PaywallComponent.LocaleID: PaywallComponent.LocalizationDictionary],
         defaultLocale: PaywallComponent.LocaleID,
         offeringIdentifier: String?,
-        exitOffers: ExitOffers? = nil
+        exitOffers: ExitOffers? = nil,
+        automaticallyScaleFontSize: Bool = true,
+        stateDeclarations: [String: PaywallComponent.StateDeclaration]? = nil,
+        zeroDecimalPlaceCountries: [String] = [],
+        componentsVideoLocalizations: [PaywallComponent.LocaleID: PaywallComponent.VideoLocalizationDictionary] = [:]
     ) {
         self.name = name
         self.templateName = templateName
@@ -159,10 +233,17 @@ import Foundation
         self.assetBaseURL = assetBaseURL
         self.componentsConfig = componentsConfig
         self.componentsLocalizations = componentsLocalizations
-        self.defaultLocale = defaultLocale
+        self._componentsVideoLocalizations = componentsVideoLocalizations
+        self._defaultLocale = defaultLocale
         self.config = [:]
         self.offeringIdentifier = offeringIdentifier
         self.exitOffers = exitOffers
+        self._automaticallyScaleFontSize = automaticallyScaleFontSize
+        self._stateDeclarations = stateDeclarations
+        // Kept `nil` when empty so a screen built here matches one decoded without the key.
+        self._zeroDecimalPlaceCountries = zeroDecimalPlaceCountries.isEmpty
+            ? nil
+            : .init(apple: zeroDecimalPlaceCountries)
     }
 
 }
@@ -170,8 +251,10 @@ import Foundation
 @_spi(Internal) public struct PublishedWorkflow {
 
     public let id: String
-    let displayName: String
+    public let displayName: String
     public let initialStepId: String
+    /// Set when the first screen is audience-routed. `initialStepId` names this branch's fallback.
+    public let initialTrigger: WorkflowTriggerAction?
     public let singleStepFallbackId: String?
     public let steps: [String: WorkflowStep]
     public let screens: [String: WorkflowScreen]
@@ -183,6 +266,7 @@ import Foundation
         id: String,
         displayName: String,
         initialStepId: String,
+        initialTrigger: WorkflowTriggerAction? = nil,
         singleStepFallbackId: String?,
         steps: [String: WorkflowStep],
         screens: [String: WorkflowScreen],
@@ -191,6 +275,7 @@ import Foundation
         self.id = id
         self.displayName = displayName
         self.initialStepId = initialStepId
+        self.initialTrigger = initialTrigger
         self.singleStepFallbackId = singleStepFallbackId
         self.steps = steps
         self.screens = screens
@@ -203,6 +288,7 @@ import Foundation
         id: String,
         displayName: String,
         initialStepId: String,
+        initialTrigger: WorkflowTriggerAction? = nil,
         singleStepFallbackId: String?,
         steps: [String: WorkflowStep],
         screens: [String: WorkflowScreen],
@@ -212,6 +298,7 @@ import Foundation
         self.id = id
         self.displayName = displayName
         self.initialStepId = initialStepId
+        self.initialTrigger = initialTrigger
         self.singleStepFallbackId = singleStepFallbackId
         self.steps = steps
         self.screens = screens
@@ -226,6 +313,7 @@ import Foundation
     public let workflow: PublishedWorkflow
     public let uiConfig: UIConfig
     public let enrolledVariants: [String: String]?
+    public var workflowBlobRef: String?
 
 }
 
@@ -234,47 +322,18 @@ import Foundation
     /// The workflow itself resolved, but its `ui_config` couldn't be assembled.
     case uiConfigUnavailable(workflowId: String)
 
+    /// The workflow read was superseded by a remote-config update before it could complete consistently.
+    case configurationUnavailable(workflowId: String)
+
 }
 
 // MARK: - Codable
 
-extension WorkflowTrigger: Codable, Equatable, Sendable {}
+extension WorkflowTrigger: Decodable, Equatable, Sendable {}
 
-extension WorkflowTriggerAction: Codable {
+extension WorkflowStep: Decodable, Equatable, Sendable {}
 
-    private enum CodingKeys: String, CodingKey {
-        case type
-        case stepId
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let type = try container.decode(String.self, forKey: .type)
-        switch type {
-        case "step":
-            let stepId = try container.decode(String.self, forKey: .stepId)
-            self = .step(stepId: stepId)
-        default:
-            Logger.warn(Strings.backendError.unknown_workflow_trigger_action_type(type: type))
-            self = .unknown
-        }
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .step(let stepId):
-            try container.encode("step", forKey: .type)
-            try container.encode(stepId, forKey: .stepId)
-        case .unknown:
-            try container.encode("unknown", forKey: .type)
-        }
-    }
-
-}
-extension WorkflowStep: Codable, Equatable, Sendable {}
-
-extension WorkflowScreen: Codable, Equatable, Sendable {
+extension WorkflowScreen: Decodable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case name
@@ -284,20 +343,30 @@ extension WorkflowScreen: Codable, Equatable, Sendable {
         case assetBaseURL = "assetBaseUrl"
         case componentsConfig
         case componentsLocalizations
-        case defaultLocale
+        // swiftlint:disable:next identifier_name
+        case _componentsVideoLocalizations = "componentsVideoLocalizations"
+        // swiftlint:disable:next identifier_name
+        case _defaultLocale = "defaultLocale"
         case config
         case offeringIdentifier
         case exitOffers
+        // swiftlint:disable:next identifier_name
+        case _automaticallyScaleFontSize = "automaticallyScaleFontSize"
+        // swiftlint:disable:next identifier_name
+        case _stateDeclarations = "stateDeclarations"
+        // swiftlint:disable:next identifier_name
+        case _zeroDecimalPlaceCountries = "zeroDecimalPlaceCountries"
     }
 
 }
 
-extension PublishedWorkflow: Codable, Equatable, Sendable {
+extension PublishedWorkflow: Decodable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id
         case displayName
         case initialStepId
+        case initialTrigger
         case singleStepFallbackId
         case steps
         case screens
@@ -310,6 +379,7 @@ extension PublishedWorkflow: Codable, Equatable, Sendable {
         self.id = try container.decode(String.self, forKey: .id)
         self.displayName = try container.decode(String.self, forKey: .displayName)
         self.initialStepId = try container.decode(String.self, forKey: .initialStepId)
+        self.initialTrigger = try container.decodeIfPresent(WorkflowTriggerAction.self, forKey: .initialTrigger)
         self.singleStepFallbackId = try container.decodeIfPresent(String.self, forKey: .singleStepFallbackId)
         self.steps = try container.decode([String: WorkflowStep].self, forKey: .steps)
         self.screens = try container.decode([String: WorkflowScreen].self, forKey: .screens)
@@ -317,20 +387,8 @@ extension PublishedWorkflow: Codable, Equatable, Sendable {
         self.metadata = try container.decodeIfPresent([String: AnyDecodable].self, forKey: .metadata)
     }
 
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(self.id, forKey: .id)
-        try container.encode(self.displayName, forKey: .displayName)
-        try container.encode(self.initialStepId, forKey: .initialStepId)
-        try container.encodeIfPresent(self.singleStepFallbackId, forKey: .singleStepFallbackId)
-        try container.encode(self.steps, forKey: .steps)
-        try container.encode(self.screens, forKey: .screens)
-        try container.encodeIfPresent(self.contentMaxWidth, forKey: .contentMaxWidth)
-        try container.encodeIfPresent(self.metadata, forKey: .metadata)
-    }
-
 }
 
-extension WorkflowDataResult: Codable, Equatable, Sendable {}
+extension WorkflowDataResult: Decodable, Equatable, Sendable {}
 
 extension PublishedWorkflow: HTTPResponseBody {}

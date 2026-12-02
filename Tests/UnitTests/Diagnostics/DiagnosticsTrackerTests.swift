@@ -35,6 +35,7 @@ class DiagnosticsTrackerTests: TestCase {
         self.diagnosticsDispatcher = MockOperationDispatcher()
         self.dateProvider = .init(stubbedNow: Self.eventTimestamp1, subsequentNows: Self.eventTimestamp2)
         self.tracker = .init(diagnosticsFileHandler: self.handler,
+                             collectionDecision: .enabled,
                              diagnosticsDispatcher: self.diagnosticsDispatcher,
                              dateProvider: self.dateProvider)
     }
@@ -48,50 +49,162 @@ class DiagnosticsTrackerTests: TestCase {
     // MARK: - trackEvent
 
     func testTrackEvent() async {
-        let appSessionId = SystemInfo.appSessionID
+        let diagnosticsSessionId = DiagnosticsTracker.diagnosticsSessionID
         let event = DiagnosticsEvent(name: .httpRequestPerformed,
                                      properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
                                      timestamp: Self.eventTimestamp1,
-                                     appSessionId: appSessionId)
+                                     diagnosticsSessionId: diagnosticsSessionId)
 
         self.tracker.track(event)
 
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         expect(entries) == [
             .init(id: event.id,
                   name: .httpRequestPerformed,
                   properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: appSessionId)
+                  diagnosticsSessionId: diagnosticsSessionId)
         ]
     }
 
+    func testDiagnosticsSessionIDIsDifferentFromAppSessionID() {
+        expect(DiagnosticsTracker.diagnosticsSessionID) != SystemInfo.appSessionID
+    }
+
+    func testDoesNotTrackEventsWhenDiagnosticsAreDisabled() async {
+        self.tracker = .init(
+            diagnosticsFileHandler: self.handler,
+            collectionDecision: .disabled,
+            diagnosticsDispatcher: self.diagnosticsDispatcher,
+            dateProvider: self.dateProvider
+        )
+        let event = DiagnosticsEvent(name: .httpRequestPerformed,
+                                     properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
+                                     timestamp: Self.eventTimestamp1,
+                                     diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
+
+        self.tracker.track(event)
+
+        let entries = await self.handler.getEntries().events
+        expect(entries).to(beEmpty())
+    }
+
+    func testPersistsEventsWhileDiagnosticsCollectionIsUndetermined() async {
+        self.tracker = .init(
+            diagnosticsFileHandler: self.handler,
+            collectionDecision: .undetermined,
+            diagnosticsDispatcher: self.diagnosticsDispatcher,
+            dateProvider: self.dateProvider
+        )
+        let event = DiagnosticsEvent(name: .httpRequestPerformed,
+                                     properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
+                                     timestamp: Self.eventTimestamp1,
+                                     diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
+
+        self.tracker.track(event)
+        let entriesBeforeDecision = await self.handler.getEntries().events
+        expect(entriesBeforeDecision) == [
+            .init(id: event.id,
+                  name: .httpRequestPerformed,
+                  properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
+                  timestamp: Self.eventTimestamp1,
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
+        ]
+
+        self.tracker.setCollectionDecision(.enabled)
+
+        let entriesAfterDecision = await self.handler.getEntries().events
+        expect(entriesAfterDecision) == [
+            .init(id: event.id,
+                  name: .httpRequestPerformed,
+                  properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
+                  timestamp: Self.eventTimestamp1,
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
+        ]
+    }
+
+    func testDiscardsPersistedEventsWhenDiagnosticsCollectionIsDisabled() async {
+        self.tracker = .init(
+            diagnosticsFileHandler: self.handler,
+            collectionDecision: .undetermined,
+            diagnosticsDispatcher: self.diagnosticsDispatcher,
+            dateProvider: self.dateProvider
+        )
+
+        self.tracker.track(
+            .init(name: .httpRequestPerformed,
+                  properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
+                  timestamp: Self.eventTimestamp1,
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
+        )
+        self.tracker.setCollectionDecision(.disabled)
+
+        let entriesAfterDisabling = await self.handler.getEntries().events
+        expect(entriesAfterDisabling).to(beEmpty())
+
+        self.tracker.track(
+            .init(name: .httpRequestPerformed,
+                  properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
+                  timestamp: Self.eventTimestamp1,
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
+        )
+        self.tracker.setCollectionDecision(.enabled)
+
+        let entries = await self.handler.getEntries().events
+        expect(entries).to(beEmpty())
+    }
+
+    func testDisablingDiagnosticsPreventsPreviouslyQueuedEventsFromPersisting() async {
+        self.diagnosticsDispatcher.shouldInvokeDispatchOnWorkerThreadBlock = false
+        self.tracker = .init(
+            diagnosticsFileHandler: self.handler,
+            collectionDecision: .undetermined,
+            diagnosticsDispatcher: self.diagnosticsDispatcher,
+            dateProvider: self.dateProvider
+        )
+        let event = DiagnosticsEvent(
+            name: .httpRequestPerformed,
+            properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
+            timestamp: Self.eventTimestamp1,
+            diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID
+        )
+
+        self.tracker.track(event)
+        self.tracker.setCollectionDecision(.disabled)
+
+        await self.diagnosticsDispatcher.invokeDispatchedAsyncWorkerThreadBlock(at: 1)
+        await self.diagnosticsDispatcher.invokeDispatchedAsyncWorkerThreadBlock(at: 0)
+
+        let entries = await self.handler.getEntries().events
+        expect(entries).to(beEmpty())
+    }
+
     func testTrackMultipleEvents() async {
-        let appSessionId = SystemInfo.appSessionID
+        let diagnosticsSessionId = DiagnosticsTracker.diagnosticsSessionID
         let event1 = DiagnosticsEvent(name: .httpRequestPerformed,
                                       properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
                                       timestamp: Self.eventTimestamp1,
-                                      appSessionId: appSessionId)
+                                      diagnosticsSessionId: diagnosticsSessionId)
         let event2 = DiagnosticsEvent(name: .customerInfoVerificationResult,
                                       properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
                                       timestamp: Self.eventTimestamp2,
-                                      appSessionId: appSessionId)
+                                      diagnosticsSessionId: diagnosticsSessionId)
 
         self.tracker.track(event1)
         self.tracker.track(event2)
 
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(id: event1.id,
                   name: .httpRequestPerformed,
                   properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: appSessionId),
+                  diagnosticsSessionId: diagnosticsSessionId),
             .init(id: event1.id,
                   name: .customerInfoVerificationResult,
                   properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
                   timestamp: Self.eventTimestamp2,
-                  appSessionId: appSessionId)
+                  diagnosticsSessionId: diagnosticsSessionId)
         ])
     }
 
@@ -102,7 +215,7 @@ class DiagnosticsTrackerTests: TestCase {
 
         self.tracker.trackCustomerInfoVerificationResultIfNeeded(customerInfo)
 
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         expect(entries.count) == 0
     }
 
@@ -111,13 +224,13 @@ class DiagnosticsTrackerTests: TestCase {
 
         self.tracker.trackCustomerInfoVerificationResultIfNeeded(customerInfo)
 
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         expect(entries.count) == 1
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .customerInfoVerificationResult,
                   properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -132,9 +245,10 @@ class DiagnosticsTrackerTests: TestCase {
                                                backendErrorCode: 7121,
                                                resultOrigin: .cache,
                                                verificationResult: .verified,
+                                               responseRequestDate: nil,
                                                isRetry: false,
                                                connectionErrorReason: .noNetwork)
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .httpRequestPerformed,
                   properties: DiagnosticsEvent.Properties(
@@ -150,8 +264,46 @@ class DiagnosticsTrackerTests: TestCase {
                     connectionErrorReason: .noNetwork
                   ),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
+    }
+
+    func testTracksVerificationFailureReasonAndPositiveClockOffset() async {
+        let event = await self.trackHTTPResponse(
+            verificationResult: .failed(.intermediateKeyExpired),
+            requestDate: Self.eventTimestamp1.addingTimeInterval(-120 * 60)
+        )
+
+        expect(event.properties.verificationFailureReason) == "INTERMEDIATE_KEY_EXPIRED"
+        expect(event.properties.verificationDeviceClockOffsetMinutes) == 120
+    }
+
+    func testTracksNegativeClockOffset() async {
+        let event = await self.trackHTTPResponse(
+            verificationResult: .failed(.payloadSignatureMismatch),
+            requestDate: Self.eventTimestamp1.addingTimeInterval(120 * 60)
+        )
+
+        expect(event.properties.verificationDeviceClockOffsetMinutes) == -120
+    }
+
+    func testClockOffsetTruncatesSubMinuteDifferences() async {
+        let event = await self.trackHTTPResponse(
+            verificationResult: .failed(.payloadSignatureMismatch),
+            requestDate: Self.eventTimestamp1.addingTimeInterval(-59)
+        )
+
+        expect(event.properties.verificationDeviceClockOffsetMinutes) == 0
+    }
+
+    func testDoesNotTrackClockOffsetWithoutRequestDate() async {
+        let event = await self.trackHTTPResponse(
+            verificationResult: .failed(.missingRequestTime),
+            requestDate: nil
+        )
+
+        expect(event.properties.verificationFailureReason) == "MISSING_REQUEST_TIME"
+        expect(event.properties.verificationDeviceClockOffsetMinutes).to(beNil())
     }
 
     // MARK: - product request
@@ -179,7 +331,7 @@ class DiagnosticsTrackerTests: TestCase {
                                           notFoundProductIds: [],
                                           responseTime: 20)
 
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .appleProductsRequest,
                   properties: DiagnosticsEvent.Properties(
@@ -194,7 +346,7 @@ class DiagnosticsTrackerTests: TestCase {
                     storefront: "USA"
                   ),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID),
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID),
             .init(name: .appleProductsRequest,
                   properties: DiagnosticsEvent.Properties(
                     responseTime: 20,
@@ -208,7 +360,7 @@ class DiagnosticsTrackerTests: TestCase {
                     storefront: "USA"
                   ),
                   timestamp: Self.eventTimestamp2,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -425,13 +577,14 @@ class DiagnosticsTrackerTests: TestCase {
                                           promotionalOfferId: nil,
                                           winBackOfferApplied: false,
                                           purchaseResult: .verified,
+                                          purchaseRetryReason: .presentationContextFallback,
                                           responseTime: 75)
 
         let emptyErrorMessage: String? = nil
         let emptyErrorCode: Int? = nil
         let emptyPromotionalOfferId: String? = nil
         let emptySkErrorDescription: String? = nil
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .applePurchaseAttempt,
                   properties: DiagnosticsEvent.Properties(
@@ -445,10 +598,11 @@ class DiagnosticsTrackerTests: TestCase {
                     promotionalOfferId: emptyPromotionalOfferId,
                     winBackOfferApplied: false,
                     purchaseResult: .verified,
+                    purchaseRetryReason: .presentationContextFallback,
                     storefront: "USA"
                   ),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -463,9 +617,10 @@ class DiagnosticsTrackerTests: TestCase {
                                           promotionalOfferId: "summer_discount_2023",
                                           winBackOfferApplied: true,
                                           purchaseResult: .userCancelled,
+                                          purchaseRetryReason: nil,
                                           responseTime: 120)
 
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .applePurchaseAttempt,
                   properties: DiagnosticsEvent.Properties(
@@ -482,7 +637,7 @@ class DiagnosticsTrackerTests: TestCase {
                     storefront: "USA"
                   ),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -498,7 +653,7 @@ class DiagnosticsTrackerTests: TestCase {
                                           verificationResult: nil,
                                           cacheStatus: .notFound,
                                           responseTime: 1234)
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .getOfferingsResult,
                   properties: DiagnosticsEvent.Properties(
@@ -508,7 +663,7 @@ class DiagnosticsTrackerTests: TestCase {
                     cacheStatus: .notFound
                   ),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -522,7 +677,7 @@ class DiagnosticsTrackerTests: TestCase {
                                          errorMessage: nil,
                                          errorCode: nil,
                                          responseTime: 1234)
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .getProductsResult,
                   properties: DiagnosticsEvent.Properties(
@@ -531,7 +686,7 @@ class DiagnosticsTrackerTests: TestCase {
                     notFoundProductIds: notFoundProductIds
                   ),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -539,12 +694,12 @@ class DiagnosticsTrackerTests: TestCase {
 
     func testTrackingGetCustomerInfoStarted() async {
         self.tracker.trackGetCustomerInfoStarted()
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .getCustomerInfoStarted,
                   properties: .empty,
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -555,7 +710,7 @@ class DiagnosticsTrackerTests: TestCase {
                                                 errorMessage: "an error msg",
                                                 errorCode: 20,
                                                 responseTime: 100.1)
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .getCustomerInfoResult,
                   properties: DiagnosticsEvent.Properties(
@@ -567,7 +722,7 @@ class DiagnosticsTrackerTests: TestCase {
                     hadUnsyncedPurchasesBefore: true
                   ),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -576,7 +731,7 @@ class DiagnosticsTrackerTests: TestCase {
     func testTrackPurchaseStarted() async {
         self.tracker.trackPurchaseStarted(productId: "product_id_1",
                                           productType: .autoRenewableSubscription)
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .purchaseStarted,
                   properties: DiagnosticsEvent.Properties(
@@ -584,7 +739,7 @@ class DiagnosticsTrackerTests: TestCase {
                     productType: .autoRenewableSubscription
                   ),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -595,7 +750,7 @@ class DiagnosticsTrackerTests: TestCase {
                                          errorMessage: "one_error",
                                          errorCode: 101,
                                          responseTime: 123.45)
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .purchaseStarted,
                   properties: DiagnosticsEvent.Properties(
@@ -607,7 +762,7 @@ class DiagnosticsTrackerTests: TestCase {
                     productType: .consumable
                   ),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -615,12 +770,12 @@ class DiagnosticsTrackerTests: TestCase {
 
     func testTrackingSyncPurchasesStarted() async {
         self.tracker.trackSyncPurchasesStarted()
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .syncPurchasesStarted,
                   properties: .empty,
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -628,7 +783,7 @@ class DiagnosticsTrackerTests: TestCase {
         self.tracker.trackSyncPurchasesResult(errorMessage: "an error msg",
                                               errorCode: 20,
                                               responseTime: 100.1)
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .syncPurchasesResult,
                   properties: DiagnosticsEvent.Properties(
@@ -637,7 +792,7 @@ class DiagnosticsTrackerTests: TestCase {
                     errorCode: 20
                   ),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -645,12 +800,12 @@ class DiagnosticsTrackerTests: TestCase {
 
     func testTrackingRestorePurchasesStarted() async {
         self.tracker.trackRestorePurchasesStarted()
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .restorePurchasesStarted,
                   properties: .empty,
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -658,7 +813,7 @@ class DiagnosticsTrackerTests: TestCase {
         self.tracker.trackRestorePurchasesResult(errorMessage: "an error msg",
                                                  errorCode: 20,
                                                  responseTime: 100.1)
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .restorePurchasesResult,
                   properties: DiagnosticsEvent.Properties(
@@ -667,7 +822,7 @@ class DiagnosticsTrackerTests: TestCase {
                     errorCode: 20
                   ),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -676,12 +831,12 @@ class DiagnosticsTrackerTests: TestCase {
     func testTrackingApplePresentCodeRedemptionSheetRequest() async throws {
         self.tracker.trackApplePresentCodeRedemptionSheetRequest()
 
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .applePresentCodeRedemptionSheetRequest,
                   properties: .empty,
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -696,7 +851,7 @@ class DiagnosticsTrackerTests: TestCase {
             errorMessage: "error message"
         )
 
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .appleTransactionQueueReceived,
                   properties: DiagnosticsEvent.Properties(
@@ -707,7 +862,7 @@ class DiagnosticsTrackerTests: TestCase {
                     storefront: "USA"
                   ),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -724,7 +879,7 @@ class DiagnosticsTrackerTests: TestCase {
                                                          currency: "USD",
                                                          reason: "purchase")
 
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .appleTransactionUpdateReceived,
                   properties: DiagnosticsEvent.Properties(
@@ -738,7 +893,7 @@ class DiagnosticsTrackerTests: TestCase {
                     currency: "USD",
                     reason: "purchase"                  ),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -749,7 +904,7 @@ class DiagnosticsTrackerTests: TestCase {
                                                    errorCode: 0,
                                                    storeKitErrorDescription: "storekit error description")
 
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(
                 name: .appleAppTransactionError,
@@ -759,7 +914,7 @@ class DiagnosticsTrackerTests: TestCase {
                     skErrorDescription: "storekit error description"
                 ),
                 timestamp: Self.eventTimestamp1,
-                appSessionId: SystemInfo.appSessionID
+                diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID
             )
         ])
     }
@@ -770,7 +925,7 @@ class DiagnosticsTrackerTests: TestCase {
         self.tracker.trackPurchaseIntentReceived(productId: "product_id",
                                                  offerId: "offer_id",
                                                  offerType: "offer_type")
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .restorePurchasesResult,
                   properties: DiagnosticsEvent.Properties(
@@ -779,7 +934,7 @@ class DiagnosticsTrackerTests: TestCase {
                     offerType: "offer_type"
                   ),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -787,33 +942,34 @@ class DiagnosticsTrackerTests: TestCase {
 
     func testTrackingEventClearsDiagnosticsFileIfTooBig() async throws {
         for _ in 0...8000 {
-            await self.handler.appendEvent(diagnosticsEvent: .init(name: .httpRequestPerformed,
-                                                                   properties: .empty,
-                                                                   timestamp: Date(),
-                                                                   appSessionId: SystemInfo.appSessionID))
+            let event = DiagnosticsEvent(name: .httpRequestPerformed,
+                                         properties: .empty,
+                                         timestamp: Date(),
+                                         diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
+            await self.handler.appendEvent(diagnosticsEvent: event)
         }
 
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
         expect(entries.count) == 8001
 
         let event = DiagnosticsEvent(name: .httpRequestPerformed,
                                      properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
                                      timestamp: Self.eventTimestamp2,
-                                     appSessionId: SystemInfo.appSessionID)
+                                     diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
 
         self.tracker.track(event)
 
-        let entries2 = await self.handler.getEntries()
+        let entries2 = await self.handler.getEntries().events
         expect(entries2.count) == 2
         Self.expectEventArrayWithoutId(entries2, [
             .init(name: .maxEventsStoredLimitReached,
                   properties: .empty,
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID),
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID),
             .init(name: .httpRequestPerformed,
                   properties: DiagnosticsEvent.Properties(verificationResult: "FAILED"),
                   timestamp: Self.eventTimestamp2,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -824,13 +980,13 @@ class DiagnosticsTrackerTests: TestCase {
         self.tracker.trackMaxDiagnosticsSyncRetriesReached()
 
         // Then
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
 
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .maxDiagnosticsSyncRetriesReached,
                   properties: .empty,
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -839,13 +995,13 @@ class DiagnosticsTrackerTests: TestCase {
         self.tracker.trackClearingDiagnosticsAfterFailedSync()
 
         // Then
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
 
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .clearingDiagnosticsAfterFailedSync,
                   properties: .empty,
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -854,13 +1010,13 @@ class DiagnosticsTrackerTests: TestCase {
         self.tracker.trackEnteredOfflineEntitlementsMode()
 
         // Then
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
 
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .enteredOfflineEntitlementsMode,
                   properties: .empty,
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
     }
 
@@ -870,7 +1026,7 @@ class DiagnosticsTrackerTests: TestCase {
                                                                errorMessage: "custom error msg")
 
         // Then
-        let entries = await self.handler.getEntries()
+        let entries = await self.handler.getEntries().events
 
         Self.expectEventArrayWithoutId(entries, [
             .init(name: .errorEnteringOfflineEntitlementsMode,
@@ -879,8 +1035,33 @@ class DiagnosticsTrackerTests: TestCase {
                     errorMessage: "custom error msg"
                   ),
                   timestamp: Self.eventTimestamp1,
-                  appSessionId: SystemInfo.appSessionID)
+                  diagnosticsSessionId: DiagnosticsTracker.diagnosticsSessionID)
         ])
+    }
+
+}
+
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+private extension DiagnosticsTrackerTests {
+
+    func trackHTTPResponse(
+        verificationResult: SignatureVerificationResult,
+        requestDate: Date?
+    ) async -> DiagnosticsEvent {
+        self.tracker.trackHttpRequestPerformed(endpointName: "mock_endpoint",
+                                               host: "api.revenuecat.com",
+                                               responseTime: 1,
+                                               wasSuccessful: true,
+                                               responseCode: 200,
+                                               backendErrorCode: nil,
+                                               resultOrigin: .backend,
+                                               verificationResult: verificationResult,
+                                               responseRequestDate: requestDate,
+                                               isRetry: false,
+                                               connectionErrorReason: nil)
+
+        let entries = await self.handler.getEntries().events
+        return entries.onlyElement!
     }
 
 }
@@ -903,7 +1084,7 @@ private extension DiagnosticsTrackerTests {
         return try FileHandler(Self.temporaryFileURL())
     }
 
-    static func expectEventArrayWithoutId(_ obtained: [DiagnosticsEvent?], _ expected: [DiagnosticsEvent?]) {
+    static func expectEventArrayWithoutId(_ obtained: [DiagnosticsEvent], _ expected: [DiagnosticsEvent]) {
         expect(obtained.count) == expected.count
         guard obtained.count == expected.count else {
             return
@@ -920,6 +1101,6 @@ private extension DiagnosticsTrackerTests {
         expect(obtained?.properties) == expected?.properties
         expect(obtained?.timestamp) == expected?.timestamp
         expect(obtained?.version) == expected?.version
-        expect(obtained?.appSessionId) == expected?.appSessionId
+        expect(obtained?.diagnosticsSessionId) == expected?.diagnosticsSessionId
     }
 }

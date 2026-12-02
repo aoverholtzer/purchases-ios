@@ -53,12 +53,15 @@ struct VideoPlayerLayerView: UIViewRepresentable {
     let loopVideo: Bool
     let muteAudio: Bool
 
+    @Environment(\.isPaywallPageActive) private var isPaywallPageActive
+
     func makeCoordinator() -> Coordinator {
         Coordinator(
             videoURL: videoURL,
             shouldAutoPlay: shouldAutoPlay,
             loopVideo: loopVideo,
-            muteAudio: muteAudio
+            muteAudio: muteAudio,
+            isPlaybackEnabled: isPaywallPageActive
         )
     }
 
@@ -68,6 +71,7 @@ struct VideoPlayerLayerView: UIViewRepresentable {
         // No controls: let carousel swipes pass through (parity with the controls-hidden path).
         view.isUserInteractionEnabled = false
         view.playerLayer.player = context.coordinator.player
+        view.addSubview(context.coordinator.windowObserver)
 
         switch contentMode {
         case .fit:
@@ -79,7 +83,9 @@ struct VideoPlayerLayerView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: PlayerLayerBackedView, context: Context) { }
+    func updateUIView(_ uiView: PlayerLayerBackedView, context: Context) {
+        context.coordinator.windowObserver.isPaywallPageActive = isPaywallPageActive
+    }
 
     static func dismantleUIView(_ uiView: PlayerLayerBackedView, coordinator: Coordinator) {
         // Deterministically stop playback before the view/coordinator deallocates, so audio and
@@ -94,17 +100,18 @@ struct VideoPlayerLayerView: UIViewRepresentable {
 
         // Retained for the lifetime of the player so looping keeps working.
         private let looper: AVPlayerLooper?
-        private let autoplayHandler: VideoAutoplayHandler
+        let autoplayHandler: VideoAutoplayHandler
+        let windowObserver: VideoPlaybackWindowObserver
 
-        private var previousCategory: AVAudioSession.Category?
-        private var previousMode: AVAudioSession.Mode?
-        private var previousOptions: AVAudioSession.CategoryOptions?
+        private let audioSessionHandler: VideoAudioSessionHandler
 
+        @MainActor
         init(
             videoURL: URL,
             shouldAutoPlay: Bool,
             loopVideo: Bool,
-            muteAudio: Bool
+            muteAudio: Bool,
+            isPlaybackEnabled: Bool = true
         ) {
             let playerItem = AVPlayerItem(url: videoURL)
 
@@ -126,54 +133,31 @@ struct VideoPlayerLayerView: UIViewRepresentable {
             #endif
 
             self.player = avPlayer
-
-            let audioSession = AVAudioSession.sharedInstance()
-            self.previousCategory = audioSession.category
-            self.previousMode = audioSession.mode
-            self.previousOptions = audioSession.categoryOptions
-            do {
-                try audioSession.setCategory(
-                    .ambient,
-                    mode: .default,
-                    options: [.mixWithOthers]
-                )
-            } catch {
-                Logger.warning(Strings.video_failed_to_set_audio_session_category(error))
-            }
+            self.audioSessionHandler = VideoAudioSessionHandler()
 
             self.autoplayHandler = VideoAutoplayHandler(
                 playbackController: avPlayer,
-                lifecycleObserver: SystemAppLifecycleObserver()
+                lifecycleObserver: SystemAppLifecycleObserver(),
+                isPlaybackEnabled: false
+            )
+            self.windowObserver = VideoPlaybackWindowObserver(
+                autoplayHandler: self.autoplayHandler,
+                isPaywallPageActive: isPlaybackEnabled
             )
 
             if shouldAutoPlay {
-                avPlayer.play()
+                autoplayHandler.play()
             }
         }
 
+        @MainActor
         func tearDown() {
             // Stop lifecycle resume before pausing, so a later didBecomeActive can't restart a
             // player that's being dismantled.
+            windowObserver.invalidate()
             autoplayHandler.invalidate()
             player.pause()
-        }
-
-        deinit {
-            guard let category = previousCategory,
-                  let mode = previousMode,
-                  let options = previousOptions else {
-                return
-            }
-
-            do {
-                try AVAudioSession.sharedInstance().setCategory(
-                    category,
-                    mode: mode,
-                    options: options
-                )
-            } catch {
-                Logger.warning(Strings.video_failed_to_set_audio_session_category(error))
-            }
+            audioSessionHandler.release()
         }
 
     }

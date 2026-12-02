@@ -11,7 +11,10 @@ import Foundation
 
 protocol WorkflowsConfigProviderType {
 
+    var configGeneration: Int { get }
+
     func workflowId(forOfferingId offeringId: String) async -> String?
+    func workflowIds() async -> [String]
     func getWorkflow(workflowId: String) async -> Result<WorkflowDataResult, WorkflowResolutionError>
     func decodeCachedWorkflowForAssetPrewarming(
         workflowId: String
@@ -29,6 +32,12 @@ enum WorkflowResolutionError: Error, Equatable {
     /// No item for this `workflowId` exists in the synced `workflows` topic.
     case notFound
 
+    /// The read was superseded by remote-config changes before it could complete consistently.
+    case configurationUnavailable
+
+    /// The read was cancelled before it could complete.
+    case cancelled
+
     /// An item exists, but its body couldn't be decoded as a ``PublishedWorkflow``.
     case decodingFailed(NSError)
 
@@ -39,7 +48,7 @@ enum WorkflowResolutionError: Error, Equatable {
 
 /// The topic-specific front door for workflows, reading through `RemoteConfigManager`'s `workflows`
 /// topic instead of a dedicated `/v1/workflows` list+detail fetch. It knows only the `workflows` topic
-/// name, that an item's offering id lives in its inline content under `offeringIdentifier`, and how to
+/// name, that an item's offering id lives in its inline content under `offering_identifier`, and how to
 /// parse a ``PublishedWorkflow``. Everything else is delegated to `RemoteConfigManager`.
 ///
 /// Prefetched workflows—items marked `prefetch` plus the implicitly prefetched current offering's workflow—are
@@ -63,6 +72,8 @@ final class WorkflowsConfigProvider: WorkflowsConfigProviderType {
         PrefetchedWorkflowCache
     >()
 
+    var configGeneration: Int { self.manager.configGeneration }
+
     init(
         manager: RemoteConfigManagerType,
         uiConfigProvider: UiConfigProvider? = nil,
@@ -76,7 +87,7 @@ final class WorkflowsConfigProvider: WorkflowsConfigProviderType {
     /// Resolves `offeringId` to its workflow id via an offeringId → workflowId map built from the
     /// `workflows` topic's inline content, rebuilt only when the topic itself has changed.
     /// `content` keys go through `JSONDecoder`'s `.convertFromSnakeCase`, so the wire field
-    /// `offering_identifier` is read as `offeringIdentifier`.
+    /// Topic metadata keys are kept in their snake_case wire format.
     func workflowId(forOfferingId offeringId: String) async -> String? {
         guard let topic = await self.manager.topic(.workflows) else { return nil }
 
@@ -89,28 +100,10 @@ final class WorkflowsConfigProvider: WorkflowsConfigProviderType {
         return map[offeringId]
     }
 
-    /// Builds the offeringId → workflowId map in a stable pass over `topic`. A duplicate `offeringId`
-    /// across items signals a backend issue and is logged once per rebuild; the last workflow id wins
-    /// without relying on Swift dictionary iteration order.
-    private func buildOfferingIdMap(from topic: RemoteConfiguration.ConfigTopic) -> [String: String] {
-        var map: [String: String] = [:]
-        var duplicateOfferingIds: Set<String> = []
-
-        for workflowId in topic.keys.sorted() {
-            guard let item = topic[workflowId] else { continue }
-            guard case let .string(offeringId)? = item.content[Self.offeringIdentifierKey] else { continue }
-
-            if map[offeringId] != nil {
-                duplicateOfferingIds.insert(offeringId)
-            }
-            map[offeringId] = workflowId
-        }
-
-        for offeringId in duplicateOfferingIds.sorted() {
-            Logger.warn(Strings.backendError.duplicate_offering_id_in_workflows(offeringId: offeringId))
-        }
-
-        return map
+    /// Every workflow in the `workflows` topic, including ones that claim no offering and so are
+    /// unreachable through ``workflowId(forOfferingId:)``.
+    func workflowIds() async -> [String] {
+        return await self.manager.topic(.workflows)?.keys.sorted() ?? []
     }
 
     /// Resolves `workflowId` into a ``WorkflowDataResult``, or the specific ``WorkflowResolutionError``
@@ -124,20 +117,37 @@ final class WorkflowsConfigProvider: WorkflowsConfigProviderType {
     /// Cache misses validate the workflow topic's generation after `ui_config` resolves, so an in-flight
     /// config change fails the resolution instead of returning a mixed-generation workflow/config pair.
     func getWorkflow(workflowId: String) async -> Result<WorkflowDataResult, WorkflowResolutionError> {
+        do {
+            return try await self.manager.readConsistent {
+                await self.getWorkflowOnce(workflowId: workflowId)
+            } ?? .failure(.notFound)
+        } catch is CancellationError {
+            return .failure(.cancelled)
+        } catch RemoteConfigConsistencyError.stale {
+            return .failure(.configurationUnavailable)
+        } catch {
+            return .failure(.notFound)
+        }
+    }
+
+    private func getWorkflowOnce(workflowId: String) async -> Result<WorkflowDataResult, WorkflowResolutionError> {
         // Deliberately sequential, not `async let`: a miss or malformed body returns without paying for
         // `ui_config`. A cached-body hit decodes synchronously from in-memory bytes on the caller's thread.
         if let cached = self.cachedWorkflowResult(workflowId: workflowId) {
-            return await self.makeWorkflowResult(cached.result) {
+            return await self.makeWorkflowResult(cached.result, workflowBlobRef: cached.workflowBlobRef) {
                 self.manager.configGeneration == cached.generation
             }
         }
 
         guard let snapshot = await self.manager.topicCacheSnapshot(.workflows),
-              snapshot.key[workflowId] != nil else {
+              let item = snapshot.key[workflowId] else {
             return .failure(.notFound)
         }
 
-        return await self.makeWorkflowResult(await self.fetchWorkflow(workflowId: workflowId)) {
+        return await self.makeWorkflowResult(
+            await self.fetchWorkflow(workflowId: workflowId),
+            workflowBlobRef: item.blobRef
+        ) {
             await self.manager.isCurrent(snapshot, for: .workflows)
         }
     }
@@ -148,11 +158,20 @@ final class WorkflowsConfigProvider: WorkflowsConfigProviderType {
     func decodeCachedWorkflowForAssetPrewarming(
         workflowId: String
     ) async -> Result<WorkflowDataResult, WorkflowResolutionError> {
+        return await self.readConsistent(
+            { await self.decodeCachedWorkflowForAssetPrewarmingOnce(workflowId: workflowId) },
+            fallback: .failure(.notFound)
+        )
+    }
+
+    private func decodeCachedWorkflowForAssetPrewarmingOnce(
+        workflowId: String
+    ) async -> Result<WorkflowDataResult, WorkflowResolutionError> {
         guard let cached = self.cachedWorkflowResult(workflowId: workflowId, retainDecodedResult: false) else {
             return .failure(.notFound)
         }
 
-        return await self.makeWorkflowResult(cached.result) {
+        return await self.makeWorkflowResult(cached.result, workflowBlobRef: cached.workflowBlobRef) {
             self.manager.configGeneration == cached.generation
         }
     }
@@ -164,17 +183,24 @@ final class WorkflowsConfigProvider: WorkflowsConfigProviderType {
     /// its assets. Missing bodies are omitted so one failed download does not prevent the remaining workflows from
     /// proceeding.
     func cachePrefetchedWorkflowBodyData(includingOfferingId: String?) async -> [String] {
+        return await self.readConsistent(
+            { await self.cachePrefetchedWorkflowBodyDataOnce(includingOfferingId: includingOfferingId) },
+            fallback: []
+        )
+    }
+
+    private func cachePrefetchedWorkflowBodyDataOnce(includingOfferingId: String?) async -> [String] {
         if let cache = self.currentWorkflowCache(),
            cache.containsPrefetchedWorkflowBodyData(includingOfferingId: includingOfferingId) {
             return cache.workflowIDsWhoseBodiesShouldBeCached(includingOfferingId: includingOfferingId)
         }
         guard let topic = await self.manager.awaitTopicAndPrefetchBlobsReady(.workflows) else { return [] }
-
         let snapshot = GenerationGuardedCacheSnapshot(
             generation: self.manager.configGeneration,
             key: topic
         )
         let offeringIdMap = self.buildOfferingIdMap(from: topic)
+        let workflowBlobRefs = topic.compactMapValues(\.blobRef)
         let prefetchedWorkflowIds = topic.compactMap { workflowId, item in
             item.prefetch ? workflowId : nil
         }
@@ -206,6 +232,7 @@ final class WorkflowsConfigProvider: WorkflowsConfigProviderType {
         self.prefetchedWorkflowsCache.store(
             .init(
                 offeringIdMap: offeringIdMap,
+                workflowBlobRefs: workflowBlobRefs,
                 prefetchedWorkflowIds: prefetchedWorkflowIds,
                 workflows: workflows
             ),
@@ -224,7 +251,12 @@ final class WorkflowsConfigProvider: WorkflowsConfigProviderType {
                 return nil
             }
 
-            return WorkflowDataResult(workflow: workflow, uiConfig: uiConfig, enrolledVariants: nil)
+            return WorkflowDataResult(
+                workflow: workflow,
+                uiConfig: uiConfig,
+                enrolledVariants: nil,
+                workflowBlobRef: cache.workflowBlobRefs[workflowId]
+            )
         }
     }
 
@@ -241,6 +273,8 @@ final class WorkflowsConfigProvider: WorkflowsConfigProviderType {
                 return .failure(.notFound)
             }
             return .success(workflow)
+        } catch is CancellationError {
+            return .failure(.cancelled)
         } catch {
             Logger.error(Strings.codable.decoding_error(error, PublishedWorkflow.self))
             return .failure(.decodingFailed(error as NSError))
@@ -249,6 +283,7 @@ final class WorkflowsConfigProvider: WorkflowsConfigProviderType {
 
     private func makeWorkflowResult(
         _ workflowResult: Result<PublishedWorkflow, WorkflowResolutionError>,
+        workflowBlobRef: String?,
         isCurrent: () async -> Bool
     ) async -> Result<WorkflowDataResult, WorkflowResolutionError> {
         let workflow: PublishedWorkflow
@@ -264,20 +299,35 @@ final class WorkflowsConfigProvider: WorkflowsConfigProviderType {
         }
         guard await isCurrent() else { return .failure(.notFound) }
 
-        return .success(WorkflowDataResult(workflow: workflow, uiConfig: uiConfig, enrolledVariants: nil))
+        return .success(
+            WorkflowDataResult(
+                workflow: workflow,
+                uiConfig: uiConfig,
+                enrolledVariants: nil,
+                workflowBlobRef: workflowBlobRef
+            )
+        )
     }
 
     private func cachedWorkflowResult(
         workflowId: String,
         retainDecodedResult: Bool = true
-    ) -> (result: Result<PublishedWorkflow, WorkflowResolutionError>, generation: Int)? {
+    ) -> (
+        result: Result<PublishedWorkflow, WorkflowResolutionError>,
+        workflowBlobRef: String?,
+        generation: Int
+    )? {
         return self.manager.withCurrentConfigGeneration { generation in
             guard let cache = self.currentWorkflowCache(currentGeneration: generation),
                   let workflow = cache.workflows[workflowId] else {
                 return nil
             }
             let result = retainDecodedResult ? workflow.value() : workflow.transientValue()
-            return (result: result, generation: generation)
+            return (
+                result: result,
+                workflowBlobRef: cache.workflowBlobRefs[workflowId],
+                generation: generation
+            )
         }
     }
 
@@ -316,7 +366,42 @@ final class WorkflowsConfigProvider: WorkflowsConfigProviderType {
         return try JSONDecoder.default.decode(PublishedWorkflow.self, from: data)
     }
 
-    private static let offeringIdentifierKey = "offeringIdentifier"
+    private static let offeringIdentifierKey = "offering_identifier"
+
+}
+
+extension WorkflowsConfigProvider {
+
+    private func readConsistent<Value>(
+        _ operation: () async -> Value?,
+        fallback: @autoclosure () -> Value
+    ) async -> Value {
+        return (try? await self.manager.readConsistent(operation)) ?? fallback()
+    }
+
+    /// Builds the offeringId → workflowId map in a stable pass over `topic`. A duplicate `offeringId`
+    /// across items signals a backend issue and is logged once per rebuild; the last workflow id wins
+    /// without relying on Swift dictionary iteration order.
+    private func buildOfferingIdMap(from topic: RemoteConfiguration.ConfigTopic) -> [String: String] {
+        var map: [String: String] = [:]
+        var duplicateOfferingIds: Set<String> = []
+
+        for workflowId in topic.keys.sorted() {
+            guard let item = topic[workflowId] else { continue }
+            guard case let .string(offeringId)? = item.content[Self.offeringIdentifierKey] else { continue }
+
+            if map[offeringId] != nil {
+                duplicateOfferingIds.insert(offeringId)
+            }
+            map[offeringId] = workflowId
+        }
+
+        for offeringId in duplicateOfferingIds.sorted() {
+            Logger.warn(Strings.backendError.duplicate_offering_id_in_workflows(offeringId: offeringId))
+        }
+
+        return map
+    }
 
 }
 
@@ -335,6 +420,7 @@ private func workflowIDsToPrefetch(
 
 private struct PrefetchedWorkflowCache {
     let offeringIdMap: [String: String]
+    let workflowBlobRefs: [String: String]
     let prefetchedWorkflowIds: [String]
     let workflows: [String: LazyPublishedWorkflow]
 

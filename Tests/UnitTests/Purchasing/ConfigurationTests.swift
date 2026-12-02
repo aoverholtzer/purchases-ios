@@ -15,7 +15,7 @@ import Foundation
 import Nimble
 import XCTest
 
-@testable @_spi(Experimental) import RevenueCat
+@testable @_spi(Experimental) @_spi(Internal) import RevenueCat
 
 class ConfigurationTests: TestCase {
 
@@ -37,6 +37,33 @@ class ConfigurationTests: TestCase {
 
     func testValidateAPIKeyWithTestStoreKey() {
         expect(Configuration.validateAndLog(apiKey: "test_eg2t9g3098bgqqn")) == .simulatedStore
+    }
+
+    func testTestStoreKeyIsBlockedInReleaseByDefault() {
+        expect(Configuration.APIKeyValidationResult.simulatedStore
+            .shouldBlockSimulatedStoreAPIKeyInRelease(dangerousSettings: DangerousSettings())) == true
+    }
+
+    func testTestStoreKeyIsNotBlockedInReleaseWhenForceAllowTestStoreInReleaseBuilds() {
+        let settings = DangerousSettings(autoSyncPurchases: true, forceAllowTestStoreInReleaseBuilds: true)
+
+        expect(Configuration.APIKeyValidationResult.simulatedStore
+            .shouldBlockSimulatedStoreAPIKeyInRelease(dangerousSettings: settings)) == false
+    }
+
+    func testTestStoreKeyIsNotBlockedInReleaseWhenUIPreviewMode() {
+        let settings = DangerousSettings(uiPreviewMode: true)
+
+        expect(Configuration.APIKeyValidationResult.simulatedStore
+            .shouldBlockSimulatedStoreAPIKeyInRelease(dangerousSettings: settings)) == false
+    }
+
+    func testNonTestStoreKeysAreNotBlockedInRelease() {
+        let results: [Configuration.APIKeyValidationResult] = [.validApplePlatform, .otherPlatforms, .legacy]
+
+        for result in results {
+            expect(result.shouldBlockSimulatedStoreAPIKeyInRelease(dangerousSettings: DangerousSettings())) == false
+        }
     }
 
     func testNoObserverModeWithStoreKit1() {
@@ -88,6 +115,21 @@ class ConfigurationTests: TestCase {
         expect(configuration.diagnosticsEnabled) == true
     }
 
+    func testAdTrackingEnabledByDefault() {
+        let configuration = Configuration.Builder(withAPIKey: "test").build()
+        expect(configuration.adTrackingEnabled) == true
+    }
+
+    func testAdTrackingCanBeDisabledAndAffectsConfigurationEquality() throws {
+        try AvailabilityChecks.iOS15APIAvailableOrSkipTest()
+        if #available(iOS 15.0, tvOS 15.0, macOS 12.0, watchOS 8.0, *) {
+            let enabled = Configuration.Builder(withAPIKey: "test").build()
+            let disabled = Configuration.Builder(withAPIKey: "test").with(adTrackingEnabled: false).build()
+            expect(disabled.adTrackingEnabled) == false
+            expect(disabled) != enabled
+        }
+    }
+
     func testIAMEnabled() throws {
         let configuration = Configuration.Builder(withAPIKey: "test")
             .with(iamEnabled: true)
@@ -96,11 +138,97 @@ class ConfigurationTests: TestCase {
         expect(configuration.iamEnabled) == true
     }
 
+    func testKeychainAccessGroupIsNilByDefault() {
+        let configuration = Configuration.Builder(withAPIKey: "test")
+            .build()
+
+        expect(configuration.keychainAccessGroup).to(beNil())
+    }
+
+    func testIAMEnabledWithoutKeychainAccessGroupLeavesItNil() {
+        let configuration = Configuration.Builder(withAPIKey: "test")
+            .with(iamEnabled: true)
+            .build()
+
+        expect(configuration.iamEnabled) == true
+        expect(configuration.keychainAccessGroup).to(beNil())
+    }
+
+    func testIAMEnabledWithKeychainAccessGroupSetsBothValues() {
+        let configuration = Configuration.Builder(withAPIKey: "test")
+            .with(iamEnabled: true, keychainAccessGroup: "group.com.revenuecat.shared")
+            .build()
+
+        expect(configuration.iamEnabled) == true
+        expect(configuration.keychainAccessGroup) == "group.com.revenuecat.shared"
+    }
+
+    func testSingleArgumentIAMEnabledResetsAPreviouslySetKeychainAccessGroup() {
+        // `with(iamEnabled:)` (no access group) represents a complete IAM configuration on its
+        // own, so it must clear out any keychain access group set by an earlier call to the
+        // two-argument overload -- otherwise a stale access group could silently persist.
+        let configuration = Configuration.Builder(withAPIKey: "test")
+            .with(iamEnabled: true, keychainAccessGroup: "group.com.revenuecat.shared")
+            .with(iamEnabled: true)
+            .build()
+
+        expect(configuration.iamEnabled) == true
+        expect(configuration.keychainAccessGroup).to(beNil())
+    }
+
+    func testKeychainAccessGroupCanBeSetAfterAPlainIAMEnabledCall() {
+        let configuration = Configuration.Builder(withAPIKey: "test")
+            .with(iamEnabled: true)
+            .with(iamEnabled: true, keychainAccessGroup: "group.com.revenuecat.shared")
+            .build()
+
+        expect(configuration.iamEnabled) == true
+        expect(configuration.keychainAccessGroup) == "group.com.revenuecat.shared"
+    }
+
+    func testDifferentKeychainAccessGroupIsNotEqual() {
+        let lhs = Configuration.Builder(withAPIKey: "test")
+            .with(iamEnabled: true, keychainAccessGroup: "group_a")
+            .build()
+        let rhs = Configuration.Builder(withAPIKey: "test")
+            .with(iamEnabled: true, keychainAccessGroup: "group_b")
+            .build()
+
+        expect(lhs) != rhs
+    }
+
     func testStoreKitVersionUsesStoreKit1ByDefault() {
         let configuration = Configuration.Builder(withAPIKey: "test")
             .build()
 
         expect(configuration.storeKitVersion) == .default
+    }
+
+    func testIntroEligibilityWarmupPriorityDefaultsToUserInitiated() {
+        let configuration = Configuration.builder(withAPIKey: "test").build()
+
+        expect(configuration.introEligibilityWarmupPriority) == .userInitiated
+    }
+
+    func testIntroEligibilityWarmupPriorityCanBeOverriddenWithoutMutatingBuiltConfiguration() {
+        let builder = Configuration.builder(withAPIKey: "test")
+            .with(introEligibilityWarmupPriority: .background)
+        let configuration = builder.build()
+        let updatedConfiguration = builder.with(introEligibilityWarmupPriority: .utility).build()
+
+        expect(configuration.introEligibilityWarmupPriority) == .background
+        expect(updatedConfiguration.introEligibilityWarmupPriority) == .utility
+        expect(configuration) != updatedConfiguration
+    }
+
+    func testExplicitUserInitiatedIntroEligibilityWarmupPriorityEqualsDefault() {
+        let configuration = Configuration.builder(withAPIKey: "test").build()
+        let explicitConfiguration = Configuration.builder(withAPIKey: "test")
+            .with(introEligibilityWarmupPriority: .userInitiated)
+            .build()
+
+        expect(configuration) == explicitConfiguration
+        expect(configuration.hashValue) == explicitConfiguration.hashValue
     }
 
     @available(*, deprecated)
@@ -121,17 +249,77 @@ class ConfigurationTests: TestCase {
         expect(configuration.storeKitVersion) == .default
     }
 
-    func testAutomaticDeviceIdentifierCollectionEnabledIsTrueByDefault() {
+    func testDeviceIdentifierCollectionModeIsAutomaticByDefault() {
         let configuration = Configuration.Builder(withAPIKey: "test")
             .build()
-        expect(configuration.automaticDeviceIdentifierCollectionEnabled) == true
+        expect(configuration.deviceIdentifierCollectionMode) === DeviceIdentifierCollectionMode.automatic
+        expect(configuration.deviceIdentifierCollectionMode.collectsAutomatically) == true
+        expect(configuration.deviceIdentifierCollectionMode.sendsHeader) == true
     }
 
-    func testAutomaticDeviceIdentifierCollectionEnabledCanBeSet() {
+    func testFunctionalDeviceIdentifierCollectionModeOnlySendsTheHeader() {
         let configuration = Configuration.Builder(withAPIKey: "test")
+            .with(deviceIdentifierCollectionMode: .functional)
+            .build()
+        expect(configuration.deviceIdentifierCollectionMode.collectsAutomatically) == false
+        expect(configuration.deviceIdentifierCollectionMode.sendsHeader) == true
+    }
+
+    func testManualOnlyDeviceIdentifierCollectionModeCollectsNothing() {
+        let configuration = Configuration.Builder(withAPIKey: "test")
+            .with(deviceIdentifierCollectionMode: .manualOnly)
+            .build()
+        expect(configuration.deviceIdentifierCollectionMode.collectsAutomatically) == false
+        expect(configuration.deviceIdentifierCollectionMode.sendsHeader) == false
+    }
+
+    @available(*, deprecated)
+    func testAutomaticDeviceIdentifierCollectionEnabledMapsToMode() {
+        let enabled = Configuration.Builder(withAPIKey: "test")
+            .with(automaticDeviceIdentifierCollectionEnabled: true)
+            .build()
+        let disabled = Configuration.Builder(withAPIKey: "test")
             .with(automaticDeviceIdentifierCollectionEnabled: false)
             .build()
-        expect(configuration.automaticDeviceIdentifierCollectionEnabled) == false
+        expect(enabled.deviceIdentifierCollectionMode) === DeviceIdentifierCollectionMode.automatic
+        expect(disabled.deviceIdentifierCollectionMode) === DeviceIdentifierCollectionMode.functional
+    }
+
+    @available(*, deprecated)
+    func testLastDeviceIdentifierCollectionSettingWins() {
+        let modeLast = Configuration.Builder(withAPIKey: "test")
+            .with(automaticDeviceIdentifierCollectionEnabled: true)
+            .with(deviceIdentifierCollectionMode: .manualOnly)
+            .build()
+        let deprecatedLast = Configuration.Builder(withAPIKey: "test")
+            .with(deviceIdentifierCollectionMode: .manualOnly)
+            .with(automaticDeviceIdentifierCollectionEnabled: false)
+            .build()
+        expect(modeLast.deviceIdentifierCollectionMode) === DeviceIdentifierCollectionMode.manualOnly
+        expect(deprecatedLast.deviceIdentifierCollectionMode) === DeviceIdentifierCollectionMode.functional
+    }
+
+    func testUseExternalPurchaseCustomLinksIsDisabledByDefault() {
+        let configuration = Configuration.Builder(withAPIKey: "test")
+            .build()
+        expect(configuration.useExternalPurchaseCustomLinks) == false
+        expect(configuration.enableExternalPurchasesInSimulator) == true
+    }
+
+    func testUseExternalPurchaseCustomLinksCanBeSet() {
+        let configuration = Configuration.Builder(withAPIKey: "test")
+            .with(useExternalPurchaseCustomLinks: true)
+            .build()
+        expect(configuration.useExternalPurchaseCustomLinks) == true
+        expect(configuration.enableExternalPurchasesInSimulator) == true
+    }
+
+    func testEnableExternalPurchasesInSimulatorCanBeDisabled() {
+        let configuration = Configuration.Builder(withAPIKey: "test")
+            .with(useExternalPurchaseCustomLinks: true, enableExternalPurchasesInSimulator: false)
+            .build()
+        expect(configuration.useExternalPurchaseCustomLinks) == true
+        expect(configuration.enableExternalPurchasesInSimulator) == false
     }
 
     // MARK: - Equality
@@ -187,6 +375,24 @@ class ConfigurationTests: TestCase {
         expect(lhs) != rhs
     }
 
+    func testDifferentUseExternalPurchaseCustomLinksIsNotEqual() {
+        let lhs = Configuration.Builder(withAPIKey: "test").with(useExternalPurchaseCustomLinks: true).build()
+        let rhs = Configuration.Builder(withAPIKey: "test").with(useExternalPurchaseCustomLinks: false).build()
+
+        expect(lhs) != rhs
+    }
+
+    func testDifferentEnableExternalPurchasesInSimulatorIsNotEqual() {
+        let lhs = Configuration.Builder(withAPIKey: "test")
+            .with(useExternalPurchaseCustomLinks: true, enableExternalPurchasesInSimulator: true)
+            .build()
+        let rhs = Configuration.Builder(withAPIKey: "test")
+            .with(useExternalPurchaseCustomLinks: true, enableExternalPurchasesInSimulator: false)
+            .build()
+
+        expect(lhs) != rhs
+    }
+
     func testDifferentNetworkTimeoutIsNotEqual() {
         let lhs = Configuration.Builder(withAPIKey: "test").with(networkTimeout: 5).build()
         let rhs = Configuration.Builder(withAPIKey: "test").with(networkTimeout: 10).build()
@@ -237,11 +443,11 @@ class ConfigurationTests: TestCase {
         expect(lhs) != rhs
     }
 
-    func testDifferentAutomaticDeviceIdentifierCollectionEnabledIsNotEqual() {
+    func testDifferentDeviceIdentifierCollectionModeIsNotEqual() {
         let lhs = Configuration.Builder(withAPIKey: "test")
-            .with(automaticDeviceIdentifierCollectionEnabled: true).build()
+            .with(deviceIdentifierCollectionMode: .functional).build()
         let rhs = Configuration.Builder(withAPIKey: "test")
-            .with(automaticDeviceIdentifierCollectionEnabled: false).build()
+            .with(deviceIdentifierCollectionMode: .manualOnly).build()
 
         expect(lhs) != rhs
     }
@@ -322,8 +528,10 @@ class ConfigurationTests: TestCase {
             .with(showStoreMessagesAutomatically: true)
             .with(entitlementVerificationMode: .disabled)
             .with(preferredUILocaleOverride: "en-US")
-            .with(automaticDeviceIdentifierCollectionEnabled: true)
+            .with(deviceIdentifierCollectionMode: .automatic)
             .with(iamEnabled: false)
+            .with(introEligibilityWarmupPriority: .userInitiated)
+            .with(useExternalPurchaseCustomLinks: false, enableExternalPurchasesInSimulator: true)
     }
 
 }

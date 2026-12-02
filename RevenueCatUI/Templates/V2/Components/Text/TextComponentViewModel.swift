@@ -11,6 +11,8 @@
 //
 //  Created by Josh Holtz on 6/11/24.
 
+// swiftlint:disable file_length
+
 @_spi(Internal) import RevenueCat
 import SwiftUI
 
@@ -29,6 +31,24 @@ class TextComponentViewModel {
 
     private let text: String
     private let presentedOverrides: PresentedOverrides<LocalizedTextPartial>?
+    private let overridesDependOnOfferEligibility: Bool
+    let dependsOnPackageContext: Bool
+    let dependsOnComponentViewState: Bool
+    let dependsOnSelectedPackageId: Bool
+
+    /// Whether this component renders anything a screen reader can announce. An empty base string
+    /// still counts when overrides exist, since an override can supply text of its own.
+    ///
+    /// Only base visibility is consulted. State and condition overrides resolve per render, and
+    /// reaching them from here would mean threading the whole style pipeline into the walk, so text
+    /// hidden by an override still counts as announceable.
+    var announcesText: Bool {
+        guard self.component.visible ?? true else {
+            return false
+        }
+
+        return !self.text.isEmpty || self.presentedOverrides != nil
+    }
 
     init(
         localizationProvider: LocalizationProvider,
@@ -44,8 +64,22 @@ class TextComponentViewModel {
             return ""
         }()
 
-        self.presentedOverrides = try self.component.overrides?.toPresentedOverrides(discardRules: discardRules) {
+        let presentedOverrides = try component.overrides?.toPresentedOverrides(discardRules: discardRules) {
             try LocalizedTextPartial.create(from: $0, using: localizationProvider.localizedStrings)
+        }
+        self.presentedOverrides = presentedOverrides
+        let overridesDependOnOfferEligibility =
+            presentedOverrides?.contains(where: \.dependsOnOfferEligibility) ?? false
+        self.overridesDependOnOfferEligibility = overridesDependOnOfferEligibility
+        let possibleTexts = [self.text] + (presentedOverrides?.compactMap { $0.properties?.text } ?? [])
+        self.dependsOnPackageContext = overridesDependOnOfferEligibility || possibleTexts.contains {
+            !Whisker.variableNames(in: $0).isEmpty
+        }
+        let conditions = presentedOverrides?.flatMap(\.conditions) ?? []
+        self.dependsOnComponentViewState = conditions.contains(.selected)
+        self.dependsOnSelectedPackageId = conditions.contains {
+            if case .selectedPackage = $0 { return true }
+            return false
         }
 
     }
@@ -57,29 +91,30 @@ class TextComponentViewModel {
         state: ComponentViewState,
         condition: ScreenCondition,
         selectedPackageId: String?,
-        packageContext: PackageContext,
+        packageContext: PackageContext?,
         isEligibleForIntroOffer: Bool,
         promoOffer: PromotionalOffer?,
         countdownTime: CountdownTime? = nil,
         customVariables: [String: CustomVariableValue] = [:],
         stateValues: [String: PaywallComponent.ConditionValue] = [:],
         stateDefaults: [String: PaywallComponent.ConditionValue] = [:],
+        windowSize: CGSize? = nil,
+        isVoiceOverRunning: Bool = false,
         @ViewBuilder apply: @escaping (TextComponentStyle) -> some View
     ) -> some View {
-        let isEligibleForPromoOffer = promoOffer != nil
         let conditionContext = uiConfigProvider.conditionContext(
             selectedPackageId: selectedPackageId,
             customVariables: customVariables,
             stateValues: stateValues,
-            stateDefaults: stateDefaults
+            stateDefaults: stateDefaults,
+            windowSize: windowSize
         )
-        let localizedPartial = LocalizedTextPartial.buildPartial(
+        let localizedPartial = self.resolveOverrides(
             state: state,
             condition: condition,
             isEligibleForIntroOffer: isEligibleForIntroOffer,
-            isEligibleForPromoOffer: isEligibleForPromoOffer,
-            conditionContext: conditionContext,
-            with: self.presentedOverrides
+            promoOffer: promoOffer,
+            conditionContext: conditionContext
         )
         let partial = localizedPartial?.partial
         let text = localizedPartial?.text ?? self.text
@@ -88,6 +123,8 @@ class TextComponentViewModel {
             packageContext: packageContext,
             variableConfig: uiConfigProvider.variableConfig,
             locale: self.localizationProvider.locale,
+            priceLocale: self.localizationProvider.priceLocale ?? self.localizationProvider.locale,
+            numberingSystem: self.localizationProvider.numberingSystem,
             localizations: self.uiConfigProvider.getLocalizations(for: self.localizationProvider.locale),
             isEligibleForIntroOffer: isEligibleForIntroOffer,
             promoOffer: promoOffer,
@@ -96,11 +133,19 @@ class TextComponentViewModel {
             defaultCustomVariables: uiConfigProvider.defaultCustomVariables
         )
 
+        let processedText = Self.processText(text, config: config)
+        // Resolved only when something will read it. This runs on every body evaluation, so
+        // countdown ticks and selection changes would otherwise pay for it with nobody listening.
+        let spokenText = isVoiceOverRunning
+            ? Self.processText(text, config: config, spoken: true)
+            : processedText
+
         let style = TextComponentStyle(
             uiConfigProvider: self.uiConfigProvider,
             visible: partial?.visible ?? self.component.visible ?? true,
             name: partial?.name ?? self.component.name,
-            text: Self.processText(text, config: config),
+            text: processedText,
+            accessibilityText: spokenText == processedText ? nil : spokenText,
             fontName: partial?.fontName ?? self.component.fontName,
             fontWeight: partial?.fontWeightResolved ?? self.component.fontWeightResolved,
             color: partial?.color ?? self.component.color,
@@ -115,10 +160,76 @@ class TextComponentViewModel {
         apply(style)
     }
 
+    func visible(
+        state: ComponentViewState,
+        condition: ScreenCondition,
+        isEligibleForIntroOffer: Bool,
+        promoOffer: PromotionalOffer?,
+        conditionContext: ConditionContext
+    ) -> Bool {
+        let partial = self.resolveOverrides(
+            state: state, condition: condition,
+            isEligibleForIntroOffer: isEligibleForIntroOffer, promoOffer: promoOffer,
+            conditionContext: conditionContext
+        )
+        return partial?.partial.visible ?? self.component.visible ?? true
+    }
+
+    /// True when intro or promo eligibility can change the string this component shows, or whether it is shown.
+    /// A visibility change redacts too, so the real string is not shown and then hidden.
+    /// Color-only overrides are ignored.
+    func redactsWhileOfferEligibilityLoads(
+        state: ComponentViewState,
+        condition: ScreenCondition,
+        offerEligibility: OfferEligibilityState,
+        conditionContext: ConditionContext
+    ) -> Bool {
+        guard offerEligibility.isLoading else {
+            return false
+        }
+
+        var possibleVisibleTexts: Set<String> = []
+        var couldBeHidden = false
+        for outcome in offerEligibility.unresolvedOutcomes(
+            variesWithEligibility: self.overridesDependOnOfferEligibility
+        ) {
+            let partial = LocalizedTextPartial.buildPartial(
+                state: state,
+                condition: condition,
+                isEligibleForIntroOffer: outcome.isEligibleForIntroOffer,
+                isEligibleForPromoOffer: outcome.isEligibleForPromoOffer,
+                conditionContext: conditionContext,
+                with: self.presentedOverrides
+            )
+            if partial?.partial.visible ?? self.component.visible ?? true {
+                possibleVisibleTexts.insert(partial?.text ?? self.text)
+            } else {
+                couldBeHidden = true
+            }
+        }
+
+        let visibilityCanChange = couldBeHidden && !possibleVisibleTexts.isEmpty
+        let textCanChange = possibleVisibleTexts.count > 1
+        if visibilityCanChange || textCanChange {
+            return true
+        }
+
+        guard let possibleVisibleText = possibleVisibleTexts.first else {
+            return false
+        }
+
+        return VariableHandlerV2.textDependsOnOfferEligibility(
+            possibleVisibleText,
+            variableCompatibilityMap: self.uiConfigProvider.variableConfig.variableCompatibilityMap
+        )
+    }
+
     private struct TextProcessingConfig {
-        let packageContext: PackageContext
+        let packageContext: PackageContext?
         let variableConfig: UIConfig.VariableConfig
         let locale: Locale
+        let priceLocale: Locale
+        let numberingSystem: String?
         let localizations: [String: String]
         let isEligibleForIntroOffer: Bool
         let promoOffer: PromotionalOffer?
@@ -127,8 +238,12 @@ class TextComponentViewModel {
         let defaultCustomVariables: [String: CustomVariableValue]
     }
 
-    private static func processText(_ text: String, config: TextProcessingConfig) -> String {
-        let processedWithV2 = Self.processTextV2(text, config: config)
+    private static func processText(
+        _ text: String,
+        config: TextProcessingConfig,
+        spoken: Bool = false
+    ) -> String {
+        let processedWithV2 = Self.processTextV2(text, config: config, spoken: spoken)
 
         let processedWithV2AndV1 = Self.processTextV1(
             processedWithV2,
@@ -136,24 +251,35 @@ class TextComponentViewModel {
             locale: config.locale
         )
 
-        return processedWithV2AndV1
+        guard spoken else {
+            return processedWithV2AndV1
+        }
+
+        // V1 placeholders only resolve to forms like "$6.99/mo" here, after the V2 pass.
+        // The expansion is idempotent, so what V2 already handled is left alone.
+        return VariableHandlerV2.expandPeriodAbbreviations(
+            in: processedWithV2AndV1,
+            localizations: config.localizations
+        )
     }
 
-    private static func processTextV2(_ text: String, config: TextProcessingConfig) -> String {
-        let pkg = config.packageContext.package
+    private static func processTextV2(
+        _ text: String,
+        config: TextProcessingConfig,
+        spoken: Bool = false
+    ) -> String {
+        let pkg = config.packageContext?.package
 
-        let discount = pkg.flatMap { package in
-            Self.discount(
-                from: package.storeProduct.pricePerMonth?.doubleValue,
-                relativeTo: config.packageContext.variableContext.mostExpensivePricePerMonth
-            )
-        }
+        let discount = pkg?.storeProduct.pricePerMonthForDiscount?.discount(
+            relativeTo: config.packageContext?.variableContext.mostExpensivePricePerMonth
+        )
 
         let handler = VariableHandlerV2(
             variableCompatibilityMap: config.variableConfig.variableCompatibilityMap,
             functionCompatibilityMap: config.variableConfig.functionCompatibilityMap,
             discountRelativeToMostExpensivePerMonth: discount,
-            showZeroDecimalPlacePrices: config.packageContext.variableContext.showZeroDecimalPlacePrices,
+            mostExpensivePricePerMonth: config.packageContext?.variableContext.exactMostExpensivePricePerMonth,
+            showZeroDecimalPlacePrices: config.packageContext?.variableContext.showZeroDecimalPlacePrices ?? true,
             customVariables: config.customVariables,
             defaultCustomVariables: config.defaultCustomVariables
         )
@@ -162,24 +288,27 @@ class TextComponentViewModel {
             in: text,
             with: pkg,
             locale: config.locale,
+            priceLocale: config.priceLocale,
+            numberingSystem: config.numberingSystem,
             localizations: config.localizations,
             isEligibleForIntroOffer: config.isEligibleForIntroOffer,
             promoOffer: config.promoOffer,
-            countdownTime: config.countdownTime
+            countdownTime: config.countdownTime,
+            spoken: spoken
         )
     }
 
     private static func processTextV1(
         _ text: String,
-        packageContext: PackageContext,
+        packageContext: PackageContext?,
         locale: Locale
     ) -> String {
-        guard let package = packageContext.package else {
+        guard let packageContext,
+              let package = packageContext.package else {
             return text
         }
 
-        let discount = Self.discount(
-            from: package.storeProduct.pricePerMonth?.doubleValue,
+        let discount = package.storeProduct.pricePerMonthForDiscount?.discount(
             relativeTo: packageContext.variableContext.mostExpensivePricePerMonth
         )
 
@@ -196,11 +325,23 @@ class TextComponentViewModel {
         )
     }
 
-    private static func discount(from pricePerMonth: Double?, relativeTo mostExpensive: Double?) -> Double? {
-        guard let pricePerMonth, let mostExpensive else { return nil }
-        guard pricePerMonth < mostExpensive else { return nil }
+}
 
-        return (mostExpensive - pricePerMonth) / mostExpensive
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+private extension TextComponentViewModel {
+
+    func resolveOverrides(
+        state: ComponentViewState,
+        condition: ScreenCondition,
+        isEligibleForIntroOffer: Bool,
+        promoOffer: PromotionalOffer?,
+        conditionContext: ConditionContext
+    ) -> LocalizedTextPartial? {
+        return LocalizedTextPartial.buildPartial(
+            state: state, condition: condition,
+            isEligibleForIntroOffer: isEligibleForIntroOffer, isEligibleForPromoOffer: promoOffer != nil,
+            conditionContext: conditionContext, with: self.presentedOverrides
+        )
     }
 
 }
@@ -257,6 +398,8 @@ struct TextComponentStyle {
     let visible: Bool
     let name: String?
     let text: String
+    /// Nil when the spoken and displayed forms are identical.
+    let accessibilityText: String?
     let fontWeight: Font.Weight
     let color: DisplayableColorScheme
     let font: Font
@@ -272,6 +415,7 @@ struct TextComponentStyle {
         visible: Bool,
         name: String?,
         text: String,
+        accessibilityText: String? = nil,
         fontName: String?,
         fontWeight: PaywallComponent.FontWeight,
         color: PaywallComponent.ColorScheme,
@@ -285,6 +429,7 @@ struct TextComponentStyle {
         self.visible = visible
         self.name = name
         self.text = text
+        self.accessibilityText = accessibilityText
         self.fontWeight = fontWeight.fontWeight
         self.color = color.asDisplayable(uiConfigProvider: uiConfigProvider)
 

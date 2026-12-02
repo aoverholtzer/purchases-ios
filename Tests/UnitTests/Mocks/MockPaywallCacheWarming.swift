@@ -16,6 +16,10 @@ import Foundation
 
 final class MockPaywallCacheWarming: PaywallCacheWarmingType {
 
+    let eligibilityWarmupPriority: Atomic<TaskPriority?> = .init(nil)
+    let assetsWarmupPriority: Atomic<TaskPriority?> = .init(nil)
+    let fontsWarmupPriority: Atomic<TaskPriority?> = .init(nil)
+
     private let _invokedWarmUpEligibilityCache: Atomic<Bool> = false
     private let _invokedWarmUpEligibilityCacheOfferings: Atomic<Offerings?> = nil
 
@@ -29,6 +33,7 @@ final class MockPaywallCacheWarming: PaywallCacheWarmingType {
     }
 
     func warmUpEligibilityCache(offerings: Offerings) {
+        self.eligibilityWarmupPriority.value = Task.currentPriority
         self.invokedWarmUpEligibilityCache = true
         self.invokedWarmUpEligibilityCacheOfferings = offerings
     }
@@ -54,40 +59,22 @@ final class MockPaywallCacheWarming: PaywallCacheWarmingType {
 
     // MARK: -
 
-    private let _invokedWarmUpPaywallImagesCache: Atomic<Bool> = false
-    private let _invokedWarmUpPaywallImagesCacheOfferings: Atomic<Offerings?> = nil
+    private let _invokedWarmUpPaywallAssetsCache: Atomic<Bool> = false
+    private let _invokedWarmUpPaywallAssetsCacheOfferings: Atomic<Offerings?> = nil
 
-    var invokedWarmUpPaywallImagesCache: Bool {
-        get { return self._invokedWarmUpPaywallImagesCache.value }
-        set { self._invokedWarmUpPaywallImagesCache.value = newValue }
+    var invokedWarmUpPaywallAssetsCache: Bool {
+        get { return self._invokedWarmUpPaywallAssetsCache.value }
+        set { self._invokedWarmUpPaywallAssetsCache.value = newValue }
     }
-    var invokedWarmUpPaywallImagesCacheOfferings: Offerings? {
-        get { return self._invokedWarmUpPaywallImagesCacheOfferings.value }
-        set { self._invokedWarmUpPaywallImagesCacheOfferings.value = newValue }
-    }
-
-    func warmUpPaywallImagesCache(offerings: Offerings) {
-        self.invokedWarmUpPaywallImagesCache = true
-        self.invokedWarmUpPaywallImagesCacheOfferings = offerings
+    var invokedWarmUpPaywallAssetsCacheOfferings: Offerings? {
+        get { return self._invokedWarmUpPaywallAssetsCacheOfferings.value }
+        set { self._invokedWarmUpPaywallAssetsCacheOfferings.value = newValue }
     }
 
-    // MARK: -
-
-    private let _invokedWarmUpPaywallVideosCache: Atomic<Bool> = false
-    private let _invokedWarmUpPaywallVideosCacheOfferings: Atomic<Offerings?> = nil
-
-    var invokedWarmUpPaywallVideosCache: Bool {
-        get { return self._invokedWarmUpPaywallVideosCache.value }
-        set { self._invokedWarmUpPaywallVideosCache.value = newValue }
-    }
-    var invokedWarmUpPaywallVideosCacheOfferings: Offerings? {
-        get { return self._invokedWarmUpPaywallVideosCacheOfferings.value }
-        set { self._invokedWarmUpPaywallVideosCacheOfferings.value = newValue }
-    }
-
-    func warmUpPaywallVideosCache(offerings: Offerings) async {
-        self.invokedWarmUpPaywallVideosCache = true
-        self.invokedWarmUpPaywallVideosCacheOfferings = offerings
+    func warmUpPaywallAssetsCache(offerings: Offerings) async {
+        self.assetsWarmupPriority.value = Task.currentPriority
+        self.invokedWarmUpPaywallAssetsCache = true
+        self.invokedWarmUpPaywallAssetsCacheOfferings = offerings
     }
 
     // MARK: -
@@ -105,6 +92,7 @@ final class MockPaywallCacheWarming: PaywallCacheWarmingType {
     }
 
     func warmUpPaywallFontsCache(offerings: Offerings) {
+        self.fontsWarmupPriority.value = Task.currentPriority
         self.invokedWarmUpPaywallFontsCache = true
         self.invokedWarmUpPaywallFontsCacheOfferings = offerings
     }

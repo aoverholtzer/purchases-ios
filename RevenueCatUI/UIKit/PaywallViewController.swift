@@ -44,6 +44,8 @@ import UIKit
 // swiftlint:disable:next type_body_length
 public class PaywallViewController: UIViewController {
 
+    private(set) var workflowDismissalReason: WorkflowDismissalReason = .close
+
     /// See ``PaywallViewControllerDelegate`` for receiving purchase events.
     @objc public final weak var delegate: PaywallViewControllerDelegate?
 
@@ -53,6 +55,7 @@ public class PaywallViewController: UIViewController {
     ///
     /// - Important: Set this property before presenting the view controller.
     ///   Changes made after presentation will not be reflected in the paywall.
+    ///   Invalid keys are ignored.
     ///
     /// ### Example
     /// ```swift
@@ -65,6 +68,7 @@ public class PaywallViewController: UIViewController {
     public var customVariables: [String: CustomVariableValue] = [:] {
         didSet {
             assert(hostingController == nil, "Custom variables can only be set before presenting the paywall")
+            self.customVariables = RevenueCat.CustomVariableKeyValidator.validateAndFilter(self.customVariables)
         }
     }
 
@@ -73,27 +77,24 @@ public class PaywallViewController: UIViewController {
     /// Sets a string custom variable value for the given key.
     /// - Parameters:
     ///   - value: The string value to set.
-    ///   - key: The variable key (without the `custom.` prefix).
+    ///   - key: The variable key (without the `custom.` prefix). Invalid keys are ignored.
     @objc public func setCustomVariable(_ value: String, forKey key: String) {
-        CustomVariableKeyValidator.validate(key)
         self.customVariables[key] = .string(value)
     }
 
     /// Sets a numeric custom variable value for the given key.
     /// - Parameters:
     ///   - value: The numeric value to set.
-    ///   - key: The variable key (without the `custom.` prefix).
+    ///   - key: The variable key (without the `custom.` prefix). Invalid keys are ignored.
     @objc public func setCustomVariableNumber(_ value: Double, forKey key: String) {
-        CustomVariableKeyValidator.validate(key)
         self.customVariables[key] = .number(value)
     }
 
     /// Sets a boolean custom variable value for the given key.
     /// - Parameters:
     ///   - value: The boolean value to set.
-    ///   - key: The variable key (without the `custom.` prefix).
+    ///   - key: The variable key (without the `custom.` prefix). Invalid keys are ignored.
     @objc public func setCustomVariableBool(_ value: Bool, forKey key: String) {
-        CustomVariableKeyValidator.validate(key)
         self.customVariables[key] = .bool(value)
     }
 
@@ -113,6 +114,9 @@ public class PaywallViewController: UIViewController {
     /// The prefetched exit offer, loaded while the main paywall is showing.
     private var exitOfferOffering: Offering?
 
+    /// Whether this controller resolves and presents exit offers.
+    private var shouldDisplayExitOffers = true
+
     /// Whether the embedded workflow paywall has reported its own exit offer at least once
     /// (even a `nil` one) for the current render, so a slower legacy `prefetchExitOffer` knows
     /// not to overwrite it.
@@ -130,12 +134,35 @@ public class PaywallViewController: UIViewController {
 
     var exitOfferOfferingForTesting: Offering? { self.exitOfferOffering }
 
+    var workflowContextForTesting: WorkflowContext? { self.configuration.workflowContext }
+
+    var presentationBridgeForTesting: PaywallPresentationBridge {
+        return self.configuration.presentationBridge
+    }
+
     func simulateWorkflowExitOfferUpdate(_ offering: Offering?) {
         self.updateWorkflowExitOffer(offering)
     }
 
     func simulateOfferingBasedExitOfferPrefetchResult(_ offering: Offering?) {
         self.applyOfferingBasedExitOffer(offering)
+    }
+
+    func simulateWorkflowPresentationError(
+        _ error: NSError,
+        behavior: WorkflowPresentationErrorBehavior
+    ) {
+        self.configuration.workflowPresentationErrorHandler?(error, behavior)
+    }
+
+    func continueAfterCheckpointError() {
+        self.dismiss(animated: true)
+    }
+
+    /// Prevents this controller from resolving or presenting exit offers.
+    func disableExitOffers() {
+        self.shouldDisplayExitOffers = false
+        self.exitOfferOffering = nil
     }
 
     /// Whether we're currently showing an exit offer (to prevent multiple presentations).
@@ -152,6 +179,17 @@ public class PaywallViewController: UIViewController {
         return configuration.purchaseHandler
     }
 
+    /// The offering on the currently rendered paywall, or nil while no offering is displayed.
+    var displayedOffering: Offering? {
+        return self.configuration.presentationBridge.displayedOffering
+    }
+
+    func completeAndDismiss() {
+        if !self.configuration.presentationBridge.completeAndDismiss() {
+            self.dismiss(animated: true)
+        }
+    }
+
     /// The promo offer cache, shared with exit offer paywall to avoid race conditions.
     private var promoOfferCache: PaywallPromoOfferCache
 
@@ -159,7 +197,7 @@ public class PaywallViewController: UIViewController {
     /// - Parameter offering: The `Offering` containing the desired paywall to display.
     /// `Offerings.current` will be used by default.
     /// - Parameter displayCloseButton: Set this to `true` to automatically include a close button.
-    /// - Parameter shouldBlockTouchEvents: Whether to interecept all touch events propagated through this VC
+    /// - Parameter shouldBlockTouchEvents: Whether to intercept all touch events propagated through this VC
     /// - Parameter dismissRequestedHandler: If this is not set, the paywall will close itself automatically
     /// after a successful purchase. Otherwise use this handler to handle dismissals of the paywall
     @objc
@@ -178,6 +216,61 @@ public class PaywallViewController: UIViewController {
         )
     }
 
+    #if !os(tvOS)
+    internal convenience init(
+        checkpointOffering offering: Offering,
+        displayCloseButton: Bool,
+        workflowPresentationErrorHandler: WorkflowPresentationErrorHandler?
+    ) {
+        self.init(
+            content: .optionalOffering(offering),
+            fonts: DefaultPaywallFontProvider(),
+            displayCloseButton: displayCloseButton,
+            shouldBlockTouchEvents: false,
+            performPurchase: nil,
+            performRestore: nil,
+            dismissRequestedHandler: nil
+        )
+
+        var configuration = self.configuration
+        configuration.displaysPurchaseAndRestoreErrors = false
+        configuration.workflowPresentationErrorHandler = workflowPresentationErrorHandler
+        self.configuration = configuration
+    }
+
+    /// Creates a paywall view controller from a pre-built workflow context.
+    internal convenience init(
+        workflowContext: WorkflowContext,
+        fonts: PaywallFontProvider = DefaultPaywallFontProvider(),
+        displayCloseButton: Bool = false,
+        introEligibility: TrialOrIntroEligibilityChecker? = nil,
+        performPurchase: PerformPurchase? = nil,
+        performRestore: PerformRestore? = nil,
+        purchaseHandler: PurchaseHandler? = nil,
+        workflowPresentationErrorHandler: WorkflowPresentationErrorHandler? = nil,
+        checkpointGateController: CheckpointWorkflowGateController? = nil
+    ) {
+        self.init(
+            content: .offering(workflowContext.initialOffering),
+            fonts: fonts,
+            displayCloseButton: displayCloseButton,
+            shouldBlockTouchEvents: false,
+            performPurchase: performPurchase,
+            performRestore: performRestore,
+            dismissRequestedHandler: nil
+        )
+
+        var configuration = self.configuration
+        configuration.introEligibility = introEligibility
+        configuration.purchaseHandler = purchaseHandler ?? configuration.purchaseHandler
+        configuration.workflowContext = workflowContext
+        configuration.displaysPurchaseAndRestoreErrors = false
+        configuration.workflowPresentationErrorHandler = workflowPresentationErrorHandler
+        configuration.checkpointGateController = checkpointGateController
+        self.configuration = configuration
+    }
+    #endif
+
     /// Initialize a `PaywallViewController` with an optional `Offering` and ``PaywallFontProvider``.
     /// - Parameter offering: The `Offering` containing the desired paywall to display.
     /// `Offerings.current` will be used by default.
@@ -187,15 +280,16 @@ public class PaywallViewController: UIViewController {
     /// has been configured with `.with(purchasesAreCompletedBy: .myApp)`.
     /// - Parameter performRestore: Closure to perform a restore action. Only used when `Purchases`
     /// has been configured with `.with(purchasesAreCompletedBy: .myApp)`.
-    /// - Parameter shouldBlockTouchEvents: Whether to interecept all touch events propagated through this VC.
+    /// - Parameter shouldBlockTouchEvents: Whether to intercept all touch events propagated through this VC.
     /// - Parameter dismissRequestedHandler: If this is not set, the paywall will close itself automatically
     /// after a successful purchase. Otherwise use this handler to handle dismissals of the paywall.
+    @available(*, deprecated, message: "Use the initializer with performPurchaseWithContext instead.")
     public convenience init(
         offering: Offering? = nil,
         fonts: PaywallFontProvider,
         displayCloseButton: Bool = false,
         shouldBlockTouchEvents: Bool = false,
-        performPurchase: PerformPurchase? = nil,
+        performPurchase: PerformPurchase?,
         performRestore: PerformRestore? = nil,
         dismissRequestedHandler: ((_ controller: PaywallViewController) -> Void)? = nil
     ) {
@@ -221,6 +315,7 @@ public class PaywallViewController: UIViewController {
     /// `.with(purchasesAreCompletedBy: .myApp)`.
     /// - Parameter dismissRequestedHandler: If this is not set, the paywall will close itself automatically
     /// after a successful purchase. Otherwise use this handler to handle dismissals of the paywall.
+    @available(*, deprecated, message: "Use the initializer with purchaseHandlerWithContext instead.")
     @objc
     public convenience init(
         offering: Offering? = nil,
@@ -241,11 +336,60 @@ public class PaywallViewController: UIViewController {
         )
     }
 
+    /// Creates a paywall with optional custom purchase logic that receives the selected promotional offer.
+    /// - Parameters:
+    ///   - offering: The offering to display, or `nil` to use the current offering.
+    ///   - fonts: The font provider for the paywall.
+    ///   - displayCloseButton: Whether to display a close button.
+    ///   - shouldBlockTouchEvents: Whether to intercept touches propagated through this controller.
+    ///   - performPurchaseWithContext: An optional callback responsible for applying the selected offer.
+    ///   - performRestore: The callback that restores purchases.
+    ///   - dismissRequestedHandler: Called when the paywall requests dismissal.
+    @_disfavoredOverload // Keep existing trailing-closure calls bound to the legacy initializer.
+    public convenience init(
+        offering: Offering? = nil,
+        fonts: PaywallFontProvider = DefaultPaywallFontProvider(),
+        displayCloseButton: Bool = false,
+        shouldBlockTouchEvents: Bool = false,
+        performPurchaseWithContext: PerformPurchaseWithContext? = nil,
+        performRestore: PerformRestore? = nil,
+        dismissRequestedHandler: ((_ controller: PaywallViewController) -> Void)? = nil
+    ) {
+        self.init(content: .optionalOffering(offering), fonts: fonts,
+                  displayCloseButton: displayCloseButton, shouldBlockTouchEvents: shouldBlockTouchEvents,
+                  performPurchase: nil, performRestore: performRestore,
+                  performPurchaseWithContext: performPurchaseWithContext,
+                  dismissRequestedHandler: dismissRequestedHandler)
+    }
+
+    /// Creates a paywall with an Objective-C compatible handler that receives the selected offer.
+    /// - Parameters:
+    ///   - offering: The offering to display, or `nil` to use the current offering.
+    ///   - displayCloseButton: Whether to display a close button.
+    ///   - shouldBlockTouchEvents: Whether to intercept touches propagated through this controller.
+    ///   - purchaseHandlerWithContext: The app-defined purchase and restore handler.
+    ///   - dismissRequestedHandler: Called when the paywall requests dismissal.
+    @objc
+    public convenience init(
+        offering: Offering? = nil,
+        displayCloseButton: Bool = false,
+        shouldBlockTouchEvents: Bool = false,
+        purchaseHandlerWithContext: PaywallPurchaseHandlerWithContext,
+        dismissRequestedHandler: ((_ controller: PaywallViewController) -> Void)? = nil
+    ) {
+        let bridged = Self.bridgePurchaseHandlerWithContext(purchaseHandlerWithContext)
+        self.init(offering: offering, displayCloseButton: displayCloseButton,
+                  shouldBlockTouchEvents: shouldBlockTouchEvents,
+                  performPurchaseWithContext: bridged.performPurchaseWithContext,
+                  performRestore: bridged.performRestore,
+                  dismissRequestedHandler: dismissRequestedHandler)
+    }
+
     /// Initialize a `PaywallViewController` with an offering identifier.
     /// - Parameter offeringIdentifier: The identifier for the offering with paywall to display.
     /// - Parameter fonts: A ``PaywallFontProvider``.
     /// - Parameter displayCloseButton: Set this to `true` to automatically include a close button.
-    /// - Parameter shouldBlockTouchEvents: Whether to interecept all touch events propagated through this VC
+    /// - Parameter shouldBlockTouchEvents: Whether to intercept all touch events propagated through this VC
     /// - Parameter dismissRequestedHandler: If this is not set, the paywall will close itself automatically
     /// after a successful purchase. Otherwise use this handler to handle dismissals of the paywall
     @available(*, deprecated, message: "use init with Offering instead")
@@ -272,7 +416,7 @@ public class PaywallViewController: UIViewController {
     /// - Parameter presentedOfferingContext: Information about how the offering is presented.
     /// - Parameter fonts: A ``PaywallFontProvider``.
     /// - Parameter displayCloseButton: Set this to `true` to automatically include a close button.
-    /// - Parameter shouldBlockTouchEvents: Whether to interecept all touch events propagated through this VC
+    /// - Parameter shouldBlockTouchEvents: Whether to intercept all touch events propagated through this VC
     /// - Parameter performPurchase: Closure to perform a purchase action. Only used when `Purchases`
     /// has been configured with `.with(purchasesAreCompletedBy: .myApp)`.
     /// - Parameter performRestore: Closure to perform a restore action only used when `Purchases`
@@ -301,6 +445,40 @@ public class PaywallViewController: UIViewController {
         )
     }
 
+    /// Creates a paywall for an offering identifier with custom purchase logic that receives the selected offer.
+    /// - Parameters:
+    ///   - offeringIdentifier: The identifier of the offering to display.
+    ///   - presentedOfferingContext: The context from which the offering was presented.
+    ///   - fonts: The font provider for the paywall.
+    ///   - displayCloseButton: Whether to display a close button.
+    ///   - shouldBlockTouchEvents: Whether to intercept touches propagated through this controller.
+    ///   - performPurchaseWithContext: The callback responsible for applying the selected promotional offer.
+    ///   - performRestore: The callback that restores purchases.
+    ///   - dismissRequestedHandler: Called when the paywall requests dismissal.
+    @_disfavoredOverload // Keep existing trailing-closure calls bound to the legacy initializer.
+    @_spi(Internal)
+    public convenience init(
+        offeringIdentifier: String,
+        presentedOfferingContext: PresentedOfferingContext,
+        fonts: PaywallFontProvider = DefaultPaywallFontProvider(),
+        displayCloseButton: Bool = false,
+        shouldBlockTouchEvents: Bool = false,
+        performPurchaseWithContext: PerformPurchaseWithContext?,
+        performRestore: PerformRestore? = nil,
+        dismissRequestedHandler: ((_ controller: PaywallViewController) -> Void)? = nil
+    ) {
+        self.init(
+            content: .offeringIdentifier(offeringIdentifier, presentedOfferingContext: presentedOfferingContext),
+            fonts: fonts,
+            displayCloseButton: displayCloseButton,
+            shouldBlockTouchEvents: shouldBlockTouchEvents,
+            performPurchase: nil,
+            performRestore: performRestore,
+            performPurchaseWithContext: performPurchaseWithContext,
+            dismissRequestedHandler: dismissRequestedHandler
+        )
+    }
+
     init(
         content: PaywallViewConfiguration.Content,
         fonts: PaywallFontProvider,
@@ -308,12 +486,15 @@ public class PaywallViewController: UIViewController {
         shouldBlockTouchEvents: Bool,
         performPurchase: PerformPurchase?,
         performRestore: PerformRestore?,
+        performPurchaseWithContext: PerformPurchaseWithContext? = nil,
         dismissRequestedHandler: ((_ controller: PaywallViewController) -> Void)?,
         promoOfferCache: PaywallPromoOfferCache? = nil
     ) {
         self.shouldBlockTouchEvents = shouldBlockTouchEvents
         self.dismissRequestedHandler = dismissRequestedHandler
-        let handler = PurchaseHandler.default(performPurchase: performPurchase, performRestore: performRestore)
+        let handler = PurchaseHandler.default(performPurchase: performPurchase,
+                                              performRestore: performRestore,
+                                              performPurchaseWithContext: performPurchaseWithContext)
 
         self.promoOfferCache = promoOfferCache ?? PaywallPromoOfferCache(
             subscriptionHistoryTracker: handler.subscriptionHistoryTracker
@@ -349,8 +530,17 @@ public class PaywallViewController: UIViewController {
         }
     }
 
+    #if os(iOS)
+    private let nativeCloseOwner = NativePaywallUIKitOwner()
+    #endif
+
     public override func viewWillAppear(_ animated: Bool) {
+        #if os(iOS)
+        self.nativeCloseOwner.prepare(controller: self)
+        #endif
         super.viewWillAppear(animated)
+
+        guard self.shouldDisplayExitOffers else { return }
 
         // Set ourselves as the presentation controller delegate to intercept swipe-to-dismiss
         // for exit offer support. We store any existing delegate to forward calls to it.
@@ -367,9 +557,15 @@ public class PaywallViewController: UIViewController {
 
     public override func viewDidDisappear(_ animated: Bool) {
         if self.isBeingDismissed && !self.isDismissingForExitOffer {
-            self.delegate?.paywallViewControllerWasDismissed?(self)
+            self.configuration.presentationBridge.trackWorkflowDismissal()
             _ = self.purchaseHandler.trackPaywallClose()
             self.purchaseHandler.resetForNewSession()
+
+            // EventNotifier enqueues callbacks on this same queue. Give the delegate the events
+            // before notifying it of dismissal, when presentation-scoped listeners are released.
+            DispatchQueue.main.async {
+                self.delegate?.paywallViewControllerWasDismissed?(self)
+            }
         }
         super.viewDidDisappear(animated)
     }
@@ -453,6 +649,7 @@ public class PaywallViewController: UIViewController {
     /// paywall on a workflow-fetch failure, and that fallback still needs an exit offer.
     @MainActor
     private func prefetchExitOffer() async {
+        guard self.shouldDisplayExitOffers else { return }
         guard let offering = await self.purchaseHandler.resolveOffering(for: self.configuration.content) else {
             return
         }
@@ -471,6 +668,7 @@ public class PaywallViewController: UIViewController {
     /// exit-offer resolution to key off the single resolved paywall render instead of a separate,
     /// independently-timed prefetch; tracked as a follow-up rather than solved here.
     private func applyOfferingBasedExitOffer(_ offering: Offering?) {
+        guard self.shouldDisplayExitOffers else { return }
         guard !self.hasReceivedWorkflowExitOfferUpdate else { return }
         self.exitOfferOffering = offering
     }
@@ -489,6 +687,7 @@ public class PaywallViewController: UIViewController {
     /// Feeds the embedded workflow paywall's exit offer into `exitOfferOffering` so swipe/close can
     /// surface it. Render-dependent, so verified manually like `prefetchExitOffer`.
     private func updateWorkflowExitOffer(_ offering: Offering?) {
+        guard self.shouldDisplayExitOffers else { return }
         // The offering-based prefetch owns the offer when workflows are off; leave it alone.
         guard self.remoteConfigEnabled else { return }
 
@@ -529,6 +728,19 @@ public class PaywallViewController: UIViewController {
         }
     }
 
+    /// Dismissal handling for the exit-offer controller. The SDK presents that controller itself, so it
+    /// also dismisses it: the host's handler was written for the paywall the host presented, and one that
+    /// dismisses its own captured controller instead of the one it is handed would strand the exit offer
+    /// on screen. The handler is still called afterwards so existing close callbacks keep firing.
+    static func exitOfferDismissRequestedHandler(
+        originalHandler: ((PaywallViewController) -> Void)?
+    ) -> (PaywallViewController) -> Void {
+        return { controller in
+            controller.dismiss(animated: true)
+            originalHandler?(controller)
+        }
+    }
+
     /// Presents the exit offer paywall as a sheet.
     private func presentExitOffer(for offering: Offering) {
         Logger.debug(Strings.presentingExitOffer(offering.identifier))
@@ -549,7 +761,7 @@ public class PaywallViewController: UIViewController {
         let originalDismissHandler = self.dismissRequestedHandler
         let fonts = self.configuration.fonts
         let shouldBlock = self.shouldBlockTouchEvents
-        let performPurchase = self.purchaseHandler.performPurchase
+        let performPurchaseWithContext = self.purchaseHandler.performPurchaseWithContext
         let performRestore = self.purchaseHandler.performRestore
 
         // Mark that we're dismissing to show exit offer (skip dismissal notification)
@@ -572,16 +784,12 @@ public class PaywallViewController: UIViewController {
                 fonts: fonts,
                 displayCloseButton: true,
                 shouldBlockTouchEvents: shouldBlock,
-                performPurchase: performPurchase,
+                performPurchase: nil,
                 performRestore: performRestore,
-                dismissRequestedHandler: { controller in
-                    // When exit offer is dismissed, call the original handler
-                    if let handler = originalDismissHandler {
-                        handler(controller)
-                    } else {
-                        controller.dismiss(animated: true)
-                    }
-                },
+                performPurchaseWithContext: performPurchaseWithContext,
+                dismissRequestedHandler: Self.exitOfferDismissRequestedHandler(
+                    originalHandler: originalDismissHandler
+                ),
                 promoOfferCache: self.promoOfferCache
             )
 
@@ -725,6 +933,29 @@ public protocol PaywallViewControllerDelegate: AnyObject {
     @objc(paywallViewControllerDidCancelPurchase:)
     optional func paywallViewControllerDidCancelPurchase(_ controller: PaywallViewController)
 
+    /// Notifies that the user tapped a web checkout CTA and left the app to complete payment externally.
+    @objc(paywallViewControllerDidOpenWebCheckout:)
+    optional func paywallViewControllerDidOpenWebCheckout(_ controller: PaywallViewController)
+
+    /// Notifies that a ``PaywallViewController`` successfully opened a URL, either from a button with a URL
+    /// destination or from a link inside a text component.
+    ///
+    /// Not called for web checkout URLs. Use ``paywallViewControllerDidOpenWebCheckout(_:)`` for those.
+    @objc(paywallViewController:didOpenURL:)
+    optional func paywallViewController(_ controller: PaywallViewController,
+                                        didOpenURL url: URL)
+
+    /// Notifies that the user interacted with a paywall control.
+    @objc(paywallViewController:didTrackInteraction:)
+    optional func paywallViewController(_ controller: PaywallViewController,
+                                        didTrackInteraction event: PaywallInteractionEvent)
+
+    /// Notifies that the user started or completed a flow step, closed the flow, or that a paywall step
+    /// was shown or closed.
+    @objc(paywallViewController:didTrackFlowEvent:)
+    optional func paywallViewController(_ controller: PaywallViewController,
+                                        didTrackFlowEvent event: FlowEvent)
+
     /// Notifies that the purchase operation has failed in a ``PaywallViewController``.
     @objc(paywallViewController:didFailPurchasingWithError:)
     optional func paywallViewController(_ controller: PaywallViewController,
@@ -806,7 +1037,7 @@ private extension PaywallViewController {
             set: { [weak self] offering in self?.updateWorkflowExitOffer(offering) }
         )
 
-        let container = PaywallContainerView(
+        var container = PaywallContainerView(
             configuration: self.configuration,
             customVariables: self.customVariables,
             purchaseStarted: { [weak self] package in
@@ -825,6 +1056,19 @@ private extension PaywallViewController {
                 guard let self else { return }
                 self.delegate?.paywallViewControllerDidCancelPurchase?(self)
             },
+            webCheckoutOpened: { [weak self] in
+                guard let self else { return }
+                self.delegate?.paywallViewControllerDidOpenWebCheckout?(self)
+            },
+            urlOpened: { [weak self] url in
+                self?.notifyDelegateURLOpened(url)
+            },
+            interaction: { [weak self] event in
+                self?.notifyDelegateInteraction(event)
+            },
+            flowEvent: { [weak self] event in
+                self?.notifyDelegateFlowEvent(event)
+            },
             restoreCompleted: { [weak self] customerInfo in
                 guard let self else { return }
                 self.delegate?.paywallViewController?(self, didFinishRestoringWith: customerInfo)
@@ -842,6 +1086,9 @@ private extension PaywallViewController {
                 self.delegate?.paywallViewController?(self, didFailRestoringWith: error)
             },
             requestedDismissal: onRequestedDismissal,
+            onWorkflowDismissal: { [weak self] reason in
+                self?.workflowDismissalReason = reason
+            },
             onSizeChange: { [weak self] in
                 guard let self else { return }
                 self.delegate?.paywallViewController?(self, didChangeSizeTo: $0)
@@ -851,6 +1098,9 @@ private extension PaywallViewController {
             workflowExitOfferBinding: workflowExitOfferBinding
         )
 
+        #if os(iOS)
+        container.nativeCloseOwner = self.nativeCloseOwner
+        #endif
         let controller = UIHostingController(rootView: container)
 
         // make the background of the container clear so that if there are cutouts, they don't get
@@ -859,6 +1109,20 @@ private extension PaywallViewController {
         controller.view.translatesAutoresizingMaskIntoConstraints = false
 
         return controller
+    }
+
+    /// Extracted from the `urlOpened` handler so that closure needs no `guard`, keeping
+    /// `createHostingController`'s cyclomatic complexity within the linter's limit.
+    private func notifyDelegateURLOpened(_ url: URL) {
+        self.delegate?.paywallViewController?(self, didOpenURL: url)
+    }
+
+    private func notifyDelegateInteraction(_ event: PaywallInteractionEvent) {
+        self.delegate?.paywallViewController?(self, didTrackInteraction: event)
+    }
+
+    private func notifyDelegateFlowEvent(_ event: FlowEvent) {
+        self.delegate?.paywallViewController?(self, didTrackFlowEvent: event)
     }
 
     private func createPurchaseInitiatedHandler() -> (Package, @escaping (Bool) -> Void) -> Void {
@@ -919,10 +1183,59 @@ public protocol PaywallPurchaseHandler {
 
 }
 
+/// An Objective-C compatible custom purchase handler that receives the paywall's selected offer.
+/// Use the `purchaseHandlerWithContext` initializer of ``PaywallViewController`` or ``PaywallFooterViewController``.
+/// Purchase and restore methods are called on the main actor.
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, *)
+@MainActor
+@objc(RCPaywallPurchaseHandlerWithContext)
+public protocol PaywallPurchaseHandlerWithContext {
+
+    /// Completes a purchase using the package and promotional offer in `context`.
+    /// - Parameters:
+    ///   - context: The package and optional signed promotional offer selected by the paywall.
+    ///   - completion: Must be called when the purchase completes.
+    ///     - `userCancelled`: `true` if the user cancelled the purchase; otherwise, `false`.
+    ///     - `error`: An optional error that occurred during the purchase, or `nil` if none.
+    @objc func performPurchase(
+        with context: PaywallPurchaseContext,
+        completion: @escaping (_ userCancelled: Bool, _ error: Error?) -> Void
+    )
+
+    /// Performs a restore operation.
+    /// - Parameter completion: Must be called when the restore completes.
+    ///   - `success`: `true` if the restore succeeded; otherwise, `false`.
+    ///   - `error`: An optional error that occurred during the restore, or `nil` if none.
+    @objc func performRestore(
+        completion: @escaping (_ success: Bool, _ error: Error?) -> Void
+    )
+
+}
+
 // MARK: - ObjC bridging
 
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, *)
 extension PaywallViewController {
+
+    static func bridgePurchaseHandlerWithContext(
+        _ handler: PaywallPurchaseHandlerWithContext
+    ) -> (performPurchaseWithContext: PerformPurchaseWithContext, performRestore: PerformRestore) {
+        let purchase: PerformPurchaseWithContext = { context in
+            await withCheckedContinuation { continuation in
+                handler.performPurchase(with: context) { userCancelled, error in
+                    continuation.resume(returning: (userCancelled, error))
+                }
+            }
+        }
+        let restore: PerformRestore = {
+            await withCheckedContinuation { continuation in
+                handler.performRestore { success, error in
+                    continuation.resume(returning: (success, error))
+                }
+            }
+        }
+        return (purchase, restore)
+    }
 
     static func bridgePurchaseHandler(
         _ handler: PaywallPurchaseHandler?
@@ -956,11 +1269,16 @@ private struct PaywallContainerView: View {
     let purchaseStarted: PurchaseOfPackageStartedHandler
     let purchaseCompleted: PurchaseCompletedHandler
     let purchaseCancelled: PurchaseCancelledHandler
+    let webCheckoutOpened: WebCheckoutOpenedHandler
+    let urlOpened: URLOpenedHandler
+    let interaction: PaywallInteractionHandler
+    let flowEvent: FlowEventHandler
     let restoreCompleted: PurchaseOrRestoreCompletedHandler
     let purchaseFailure: PurchaseFailureHandler
     let restoreStarted: RestoreStartedHandler
     let restoreFailure: PurchaseFailureHandler
     let requestedDismissal: () -> Void
+    let onWorkflowDismissal: (WorkflowDismissalReason) -> Void
 
     let onSizeChange: (CGSize) -> Void
 
@@ -970,18 +1288,37 @@ private struct PaywallContainerView: View {
     /// Receives the workflow exit offer from the embedded paywall (binding + preference below).
     let workflowExitOfferBinding: Binding<Offering?>
 
-    var body: some View {
+    #if os(iOS)
+    @ObservedObject var nativeCloseOwner = NativePaywallUIKitOwner()
+    #endif
+
+    @ViewBuilder var body: some View {
+        #if os(iOS)
+        self.paywall.environment(
+            \.nativePaywallNavigationContext, self.nativeCloseOwner.context ?? .uiKit(self.nativeCloseOwner)
+        )
+        #else
+        self.paywall
+        #endif
+    }
+
+    private var paywall: some View {
         PaywallView(configuration: self.configuration)
             .customPaywallVariables(self.customVariables)
             .onPurchaseStarted(self.purchaseStarted)
             .onPurchaseCompleted(self.purchaseCompleted)
             .onPurchaseCancelled(self.purchaseCancelled)
+            .onWebCheckoutOpened(self.webCheckoutOpened)
+            .onURLOpened(self.urlOpened)
+            .onPaywallInteraction(self.interaction)
+            .onFlowEvent(self.flowEvent)
             .onPurchaseFailure(self.purchaseFailure)
             .onRestoreStarted(self.restoreStarted)
             .onRestoreCompleted(self.restoreCompleted)
             .onRestoreFailure(self.restoreFailure)
             .onSizeChange(self.onSizeChange)
             .onRequestedDismissal(self.requestedDismissal)
+            .environment(\.workflowDismissalObserver, self.onWorkflowDismissal)
             .onPurchaseInitiated { package, resumeAction in
                 self.purchaseInitiated(package) { shouldProceed in
                     Task { @MainActor in

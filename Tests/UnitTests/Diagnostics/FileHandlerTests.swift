@@ -189,6 +189,36 @@ class FileHandlerTests: BaseFileHandlerTests {
         expect(data).to(matchLines(lines.suffix(lines.count - linesToRemove)))
     }
 
+    func testRemoveFirstLinesPreservesMultibyteCharactersAcrossChunks() async throws {
+        // The newline and leading x put the character two bytes after the padding.
+        // This range covers every UTF-8 split and puts the newline before, at, and after 4 KiB.
+        for character in ["é", "ホ", "🎉"] {
+            for paddingLength in 4091...4097 {
+                let lines = [
+                    String(repeating: "a", count: paddingLength),
+                    "x\(character)x",
+                    "next"
+                ]
+
+                for linesToRemove in 1...2 {
+                    try await self.handler.emptyFile()
+                    for line in lines {
+                        try await self.handler.append(line: line)
+                    }
+
+                    try await self.handler.removeFirstLines(linesToRemove)
+
+                    let data = try await self.handler.readFile()
+                    let remainingLines = Array(lines.dropFirst(linesToRemove))
+                    expect(data).to(
+                        matchLines(remainingLines),
+                        description: "Character \(character), padding \(paddingLength), removing \(linesToRemove) lines"
+                    )
+                }
+            }
+        }
+    }
+
     func testRemoveAllLines() async throws {
         let count = 6
 
@@ -200,6 +230,19 @@ class FileHandlerTests: BaseFileHandlerTests {
 
         let data = try await self.handler.readFile()
         expect(data).to(beEmpty())
+    }
+
+    func testRemoveLinesOnlyCountsLineFeeds() async throws {
+        let lines = ["line 1", "", "a\u{2028}b\u{0085}c\rd", "line 4"]
+
+        for line in lines {
+            try await self.handler.append(line: line)
+        }
+
+        try await self.handler.removeFirstLines(3)
+
+        let data = try await self.handler.readFile()
+        expect(data).to(matchLines("line 4"))
     }
 
     // MARK: - fileSizeInKB
@@ -259,6 +302,50 @@ class IOS15FileHandlerTests: BaseFileHandlerTests {
         try await self.handler.append(line: line)
 
         try await self.reCreateHandler()
+
+        let lines = try await self.handler.readLines().extractValues()
+        expect(lines) == [line]
+    }
+
+    func testRemovingReadLineAfterBlankLineLeavesOnlyUnreadLine() async throws {
+        try await self.handler.append(line: "")
+        try await self.handler.append(line: "uploaded")
+        try await self.handler.append(line: "pending")
+
+        let uploadedLines = try await self.handler.readLines().prefix(2).extractValues()
+        expect(uploadedLines) == ["", "uploaded"]
+
+        try await self.handler.removeFirstLines(uploadedLines.count)
+
+        let remainingLines = try await self.handler.readLines().extractValues()
+        expect(remainingLines) == ["pending"]
+    }
+
+    func testRemovingReadLineWithLineSeparatorsLeavesOnlyUnreadLine() async throws {
+        try await self.handler.append(line: "upl\u{2028}oad\u{0085}ed")
+        try await self.handler.append(line: "pending")
+
+        let uploadedLines = try await self.handler.readLines().prefix(1).extractValues()
+        expect(uploadedLines) == ["upl\u{2028}oad\u{0085}ed"]
+
+        try await self.handler.removeFirstLines(uploadedLines.count)
+
+        let remainingLines = try await self.handler.readLines().extractValues()
+        expect(remainingLines) == ["pending"]
+    }
+
+    func testReadLinesIncludesEmptyLines() async throws {
+        try await self.handler.append(line: "line 1")
+        try await self.handler.append(line: "")
+        try await self.handler.append(line: "line 2")
+
+        let lines = try await self.handler.readLines().extractValues()
+        expect(lines) == ["line 1", "", "line 2"]
+    }
+
+    func testReadLinesOnlySplitsOnLineFeeds() async throws {
+        let line = "a\u{2028}b\u{2029}c\u{0085}d\re"
+        try await self.handler.append(line: line)
 
         let lines = try await self.handler.readLines().extractValues()
         expect(lines) == [line]

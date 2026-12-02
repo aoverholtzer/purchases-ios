@@ -25,9 +25,44 @@ import SwiftUI
 class BaseManageSubscriptionViewModel: ObservableObject {
 
     let screen: CustomerCenterConfigData.Screen
+    let localization: CustomerCenterConfigData.Localization
+
+    var helpPathPurchase: PurchaseInformation? { purchaseInformation }
+
+    let previewActions: CustomerCenterPreviewActions?
 
     var relevantPathsForPurchase: [CustomerCenterConfigData.HelpPath] {
-        paths.relevantPaths(for: purchaseInformation, allowMissingPurchase: allowMissingPurchase)
+        paths.relevantPaths(
+            for: helpPathPurchase,
+            allowMissingPurchase: allowMissingPurchase,
+            localization: localization
+        )
+    }
+
+    func startPublishingPreviewDiagnostics() {
+        self.isPublishingPreviewDiagnostics = true
+        self.publishPreviewDiagnostics()
+    }
+
+    func stopPublishingPreviewDiagnostics() {
+        self.isPublishingPreviewDiagnostics = false
+    }
+
+    private func publishPreviewDiagnostics() {
+        guard self.isPublishingPreviewDiagnostics,
+              let preview = purchasesProvider as? CustomerCenterPreviewProvider else { return }
+        preview.onPreviewDiagnostics(paths.map { path in
+            let reason = path.hiddenReason(for: helpPathPurchase, allowMissingPurchase: allowMissingPurchase)
+            let title = helpPathPurchase.map {
+                path.resubscribeVariantIfNeeded(for: $0, localization: localization).title
+            } ?? path.title
+            return CustomerCenterPreviewDiagnostic(
+                pathID: path.id, title: title,
+                productID: helpPathPurchase?.productIdentifier,
+                visible: reason == nil,
+                reason: reason ?? "Available for this customer"
+            )
+        })
     }
 
     /// Used to exclude .missingPurchase path
@@ -44,9 +79,6 @@ class BaseManageSubscriptionViewModel: ObservableObject {
     var showRestoreAlert: Bool = false
 
     @Published
-    var restoreAlertType: RestorePurchasesAlertViewModel.AlertType
-
-    @Published
     var feedbackSurveyData: FeedbackSurveyData?
 
     @Published
@@ -61,7 +93,9 @@ class BaseManageSubscriptionViewModel: ObservableObject {
     let actionWrapper: CustomerCenterActionWrapper
 
     @Published
-    var purchaseInformation: PurchaseInformation?
+    var purchaseInformation: PurchaseInformation? {
+        didSet { publishPreviewDiagnostics() }
+    }
 
     @Published
     var showAllInAppCurrenciesScreen: Bool = false
@@ -72,8 +106,8 @@ class BaseManageSubscriptionViewModel: ObservableObject {
     @Published
     private(set) var refundRequestStatus: RefundRequestStatus?
 
-    private var error: Error?
     private var loadingActiveProductId: String?
+    private var isPublishingPreviewDiagnostics = false
     private let loadPromotionalOfferUseCase: LoadPromotionalOfferUseCaseType
     let paths: [CustomerCenterConfigData.HelpPath]
     private(set) var purchasesProvider: CustomerCenterPurchasesType
@@ -84,20 +118,25 @@ class BaseManageSubscriptionViewModel: ObservableObject {
         purchaseInformation: PurchaseInformation? = nil,
         refundRequestStatus: RefundRequestStatus? = nil,
         purchasesProvider: CustomerCenterPurchasesType,
-        loadPromotionalOfferUseCase: LoadPromotionalOfferUseCaseType? = nil) {
+        loadPromotionalOfferUseCase: LoadPromotionalOfferUseCaseType? = nil,
+        localization: CustomerCenterConfigData.Localization = .default) {
             self.screen = screen
+            self.localization = localization
             self.paths = screen.supportedPaths
             self.purchaseInformation = purchaseInformation
             self.purchasesProvider = purchasesProvider
+            self.previewActions = (purchasesProvider as? CustomerCenterPreviewProvider).map {
+                CustomerCenterPreviewActions(provider: $0)
+            }
             self.refundRequestStatus = refundRequestStatus
             self.actionWrapper = actionWrapper
             self.loadPromotionalOfferUseCase = loadPromotionalOfferUseCase
             ?? LoadPromotionalOfferUseCase(purchasesProvider: purchasesProvider)
-            self.restoreAlertType = .loading
         }
 
 #if os(iOS) || targetEnvironment(macCatalyst)
     func handleHelpPath(_ path: CustomerCenterConfigData.HelpPath, withActiveProductId: String? = nil) async {
+        guard self.loadingPath == nil, previewActions?.isRunning != true else { return }
         if let action = path.asAction() {
             self.actionWrapper.handleAction(.buttonTapped(action: action))
         }
@@ -125,9 +164,9 @@ class BaseManageSubscriptionViewModel: ObservableObject {
                 case .success(let promotionalOfferData):
                     self.promotionalOfferData = promotionalOfferData
                 case .failure:
-                    await self.onPathSelected(path: path, withActiveProductId: withActiveProductId)
                     self.loadingPath = nil
                     self.loadingActiveProductId = nil
+                    await self.onPathSelected(path: path, withActiveProductId: withActiveProductId)
                 }
             } else {
                 Logger.debug(Strings.promo_offer_not_eligible_for_product(
@@ -177,12 +216,18 @@ private extension BaseManageSubscriptionViewModel {
 
 #if os(iOS) || targetEnvironment(macCatalyst)
     private func onPathSelected(path: CustomerCenterConfigData.HelpPath, withActiveProductId: String?) async {
+        if let previewActions,
+           let action = previewAction(for: path, activeProductID: withActiveProductId) {
+            await previewActions.perform(action)
+            return
+        }
+
         switch path.type {
         case .missingPurchase:
             self.showRestoreAlert = true
 
         case .refundRequest:
-            await handleRefundRequest()
+            await handleRefundRequest(path: path)
 
         case .cancel where purchaseInformation?.store != .appStore:
             handleNonAppStoreCancel()
@@ -214,8 +259,35 @@ private extension BaseManageSubscriptionViewModel {
         }
     }
 
-    private func handleRefundRequest() async {
-        guard let purchaseInformation = self.purchaseInformation else { return }
+    private func previewAction(
+        for path: CustomerCenterConfigData.HelpPath,
+        activeProductID: String?
+    ) -> CustomerCenterPreviewAction? {
+        switch path.type {
+        case .cancel where purchaseInformation?.store != .appStore:
+            return purchaseInformation?.managementURL.map(CustomerCenterPreviewAction.openURL)
+        case .cancel:
+            return .manageSubscriptions
+        case .changePlans:
+            return .changePlans(
+                currentProductID: purchaseInformation?.productIdentifier ?? activeProductID,
+                productIDs: changePlanProductIDs,
+                subscriptionGroupID: purchaseSubscriptionGroupID
+            )
+        case .customUrl:
+            return path.url.map(CustomerCenterPreviewAction.openURL)
+        case .customAction:
+            return path.customActionIdentifier.map(CustomerCenterPreviewAction.customAction)
+        default:
+            return nil
+        }
+    }
+
+    private func handleRefundRequest(path: CustomerCenterConfigData.HelpPath) async {
+        guard self.loadingPath == nil, let purchaseInformation = self.purchaseInformation else { return }
+        self.loadingPath = path
+        defer { self.loadingPath = nil }
+
         let productId = purchaseInformation.productIdentifier
         do {
             self.actionWrapper.handleAction(.refundRequestStarted(productId))

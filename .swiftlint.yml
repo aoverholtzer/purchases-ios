@@ -41,9 +41,10 @@ custom_rules:
     included: ".*\\.swift"
     excluded:
       - Tests/ReceiptParserTests
-      - Tests/RulesEngineInternalTests
+      - Tests/UnitTests/RulesEngine
       - Tests/v3LoadShedderIntegration
       - Tests/v4LoadShedderIntegration
+      - Tests/PurchasesUIServiceIntegrationTests
     regex: "\\: XCTestCase \\{"
     name: "XCTestCase Superclass"
     message: "Test classes must inherit `TestCase` instead."
@@ -108,6 +109,23 @@ custom_rules:
     message: "Use Bundle.revenueCatUI instead of Bundle.module for Compose Resources compatibility"
     severity: error
 
+  no_int_epoch_milliseconds:
+    name: "No Int for epoch milliseconds"
+    message: "Epoch milliseconds (~1.7e12) overflow `Int` on 32-bit platforms (e.g. arm64_32 Apple Watches), crashing at runtime. Use `Int64` instead."
+    severity: error
+    included:
+      - "Sources/.*\\.swift"
+      - "RevenueCatUI/.*\\.swift"
+      - "AdapterSDKs/RevenueCatAdMob/Sources/.*\\.swift"
+    excluded_match_kinds:
+      - comment
+      - doccomment
+      - doccomment.field
+      - string
+    # Matches, within a single line: Int(<...since...> * 1000), Int(1000 * <...since...>),
+    # Int(<...since...>) * 1000 and 1000 * Int(<...since...>). One level of nested parentheses is supported.
+    regex: '\bInt\((?:[^()\n]|\([^()\n]*\)|\()*timeIntervalSince(?:1970|ReferenceDate|Now)\b(?:[^()\n]|\([^()\n]*\))*\*\s*1_?000\b|\bInt\((?:[^()\n]|\([^()\n]*\)|\()*\b1_?000\s*\*\s*(?:[^()\n]|\([^()\n]*\))*timeIntervalSince(?:1970|ReferenceDate|Now)\b|\bInt\((?:[^()\n]|\([^()\n]*\))*timeIntervalSince(?:1970|ReferenceDate|Now)\b(?:[^()\n]|\([^()\n]*\))*\)\s*\*\s*1_?000\b|\b1_?000\s*\*\s*Int\((?:[^()\n]|\([^()\n]*\))*timeIntervalSince(?:1970|ReferenceDate|Now)\b'
+
   no_new_public_enums:
     name: "No new public enums in consumer-facing APIs"
     message: "Adding a new `public enum` to the SDK's consumer-facing surface (including `@_spi(Experimental)`) is not allowed. Adding a case to an existing `public enum` is a source-breaking change for any consumer with an exhaustive `switch`. Use a struct with static constants instead."
@@ -118,16 +136,27 @@ custom_rules:
       - "AdapterSDKs/RevenueCatAdMob/Sources/.*\\.swift"
     regex: '(?s)(?<!@_spi\(Internal\)\s)\bpublic\s+(?:indirect\s+)?enum\s+[A-Z]'
 
-  no_leaking_rules_engine_internal_import:
-    included: ".*\\.swift"
-    name: "No leaking `import RulesEngineInternal`"
-    regex: '^[ \t]*(@_exported\s+)?(public\s+|package\s+)?import\s+(struct\s+|class\s+|func\s+|enum\s+|protocol\s+|typealias\s+|var\s+|let\s+)?RulesEngineInternal\b'
-    match_kinds:
-      - identifier
-      - keyword
-      - attribute.builtin
-    message: "`import RulesEngineInternal` (plain, kind-qualified e.g. `import struct RulesEngineInternal.X`, `@_exported`, `public`, or `package`) is not allowed because it re-exports RulesEngineInternal's public APIs into the SDK's public API surface.\nUse the canonical form:\n#if compiler(>=6)\n    internal import RulesEngineInternal\n#else\n    @_implementationOnly import RulesEngineInternal\n#endif\nOr `private import RulesEngineInternal` / `fileprivate import RulesEngineInternal`."
+  no_new_public_inits:
+    name: "No new public initializers in consumer-facing APIs"
+    message: "Public initializers are part of the SDK's binary API and cannot change without breaking consumers. Make the init internal or private, or mark it `@_spi(Internal)` if hybrid SDKs need it."
     severity: error
+    included:
+      - "Sources/.*\\.swift"
+      - "RevenueCatUI/.*\\.swift"
+      - "AdapterSDKs/RevenueCatAdMob/Sources/.*\\.swift"
+    excluded_match_kinds:
+      - comment
+      - doccomment
+      - doccomment.field
+      - string
+    regex: '(?<!@_spi\(Internal\)(?:\s{1,30}|@[\w.]{1,40}(?:\([^)]{0,200}\))?){0,10})\b(?:(?:public|open)\s+(?:(?:convenience|required|override|nonisolated)\s+)*|(?:convenience|required|override)\s+(?:public|open)\s+)init[?!]?\s*(?:<[^(]*>)?\s*\((?!\s*(?:from\s+decoder|rawValue|coder)\b)'
+
+  no_protocol_suffix_naming:
+    included: ".*\\.swift"
+    name: "No 'Protocol' suffix on protocols"
+    regex: '\bprotocol\s+\w+Protocol\b'
+    message: "Use the 'Type' suffix for protocols (e.g. FooType), not 'Protocol'."
+    severity: warning
 
 identifier_name:
   max_length:

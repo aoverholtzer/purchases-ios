@@ -55,6 +55,15 @@ class SystemInfo {
     let platformFlavorVersion: String?
     let responseVerificationMode: Signing.ResponseVerificationMode
     let dangerousSettings: DangerousSettings
+
+    /// Whether the app takes part in Apple's external purchase custom link programme, and whether the simulator
+    /// offers external purchases in any storefront, see
+    /// ``Configuration/Builder/with(useExternalPurchaseCustomLinks:enableExternalPurchasesInSimulator:)``.
+    let useExternalPurchaseCustomLinks: Bool
+    let enableExternalPurchasesInSimulator: Bool
+
+    let deviceIdentifierCollectionMode: DeviceIdentifierCollectionMode
+
     let clock: ClockType
     private let preferredLocalesProvider: PreferredLocalesProvider
 
@@ -77,6 +86,7 @@ class SystemInfo {
     private let _finishTransactions: Atomic<Bool>
     private let _isAppBackgroundedState: Atomic<Bool>
     private let _bundle: Atomic<Bundle>
+    private let _isSandbox: Atomic<Bool?> = nil
 
     private static let _forceUniversalAppStore: Atomic<Bool> = false
     private static let _proxyURL: Atomic<URL?> = nil
@@ -85,33 +95,23 @@ class SystemInfo {
     static let defaultApiBaseURL = URL(string: "https://api.revenuecat.com")!
     private static let _apiBaseURL: Atomic<URL> = .init(defaultApiBaseURL)
 
-    private lazy var _isSandbox: Bool = {
-        return self.sandboxEnvironmentDetector.isSandbox
-    }()
-
     var isSandbox: Bool {
-        return self._isSandbox
+        return self._isSandbox.modify { cachedValue in
+            if let cachedValue {
+                return cachedValue
+            }
+
+            let isSandbox = self.sandboxEnvironmentDetector.isSandbox
+            cachedValue = isSandbox
+            return isSandbox
+        }
     }
 
-    /// Whether remote config lifecycle wiring is enabled. Temporary gate while remote config is being
-    /// rolled out. Paywall workflows read entirely through remote config, so this is also the single
-    /// gate for workflows: there's no separate workflows switch, since the two ship together.
-    ///
-    /// Enabled either programmatically via the internal `DangerousSettings.useWorkflows` flag (used by
-    /// hybrid SDKs, which can't set a compilation condition at runtime) or by the `ENABLE_REMOTE_CONFIG`
-    /// compilation condition. Always disabled under custom entitlement computation.
+    /// Whether remote config lifecycle wiring is enabled. Paywall workflows read entirely through
+    /// remote config, so this is also the gate for workflows: there's no separate workflows switch,
+    /// since the two ship together.
     var remoteConfigEnabled: Bool {
-        guard !self.dangerousSettings.customEntitlementComputation else { return false }
-
-        if self.dangerousSettings.useWorkflows {
-            return true
-        }
-
-        #if ENABLE_REMOTE_CONFIG
-        return true
-        #else
-        return false
-        #endif
+        return !self.dangerousSettings.customEntitlementComputation
     }
 
     var isDebugBuild: Bool {
@@ -127,7 +127,7 @@ class SystemInfo {
     }
 
     static var frameworkVersion: String {
-        return "5.82.0-SNAPSHOT"
+        return "5.107.0-SNAPSHOT"
     }
 
     static var installationMethod: String {
@@ -135,6 +135,8 @@ class SystemInfo {
         return "spm"
         #elseif COCOAPODS
         return "cocoapods"
+        #elseif CARTHAGE_SOURCE
+        return "carthage_source"
         #elseif RC_XCFRAMEWORK
         return "xcframework"
         #else
@@ -232,6 +234,9 @@ class SystemInfo {
          apiKeyValidationResult: Configuration.APIKeyValidationResult = .validApplePlatform,
          responseVerificationMode: Signing.ResponseVerificationMode = .default,
          dangerousSettings: DangerousSettings? = nil,
+         useExternalPurchaseCustomLinks: Bool = false,
+         enableExternalPurchasesInSimulator: Bool = true,
+         deviceIdentifierCollectionMode: DeviceIdentifierCollectionMode,
          isAppBackgrounded: Bool? = nil,
          clock: ClockType = Clock.default,
          preferredLocalesProvider: PreferredLocalesProvider) {
@@ -249,6 +254,9 @@ class SystemInfo {
         self.storefrontProvider = storefrontProvider
         self.responseVerificationMode = responseVerificationMode
         self.dangerousSettings = dangerousSettings ?? DangerousSettings()
+        self.useExternalPurchaseCustomLinks = useExternalPurchaseCustomLinks
+        self.enableExternalPurchasesInSimulator = enableExternalPurchasesInSimulator
+        self.deviceIdentifierCollectionMode = deviceIdentifierCollectionMode
         self.clock = clock
         self.preferredLocalesProvider = preferredLocalesProvider
 
@@ -281,6 +289,10 @@ class SystemInfo {
     #else
     static let isRunningInSimulator = false
     #endif
+
+    var isRunningInSimulator: Bool {
+        return Self.isRunningInSimulator
+    }
 
     func isOperatingSystemAtLeast(_ version: OperatingSystemVersion) -> Bool {
         return ProcessInfo.processInfo.isOperatingSystemAtLeast(version)
@@ -332,6 +344,10 @@ class SystemInfo {
 
     func overridePreferredLocale(_ locale: String?) {
         self.preferredLocalesProvider.overridePreferredLocale(locale)
+    }
+
+    func setPreferApplicationLocale(_ enabled: Bool) {
+        self.preferredLocalesProvider.setPreferApplicationLocale(enabled)
     }
 }
 
@@ -416,13 +432,13 @@ extension SystemInfo {
         #elseif os(watchOS)
         if #available(watchOS 9, *) {
             return WKApplication.didBecomeActiveNotification
-        } else if #available(watchOS 7, *) {
+        }
+        if #available(watchOS 7, *) {
             // Work around for "Symbol not found" dyld crashes on watchOS 7.0..<9.0
             return Notification.Name("WKApplicationDidBecomeActiveNotification")
-        } else {
-            // There's no equivalent notification available on watchOS <7.
-            return nil
         }
+        // There's no equivalent notification available on watchOS <7.
+        return nil
         #endif
     }
 

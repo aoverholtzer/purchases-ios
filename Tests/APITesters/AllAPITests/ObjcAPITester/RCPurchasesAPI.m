@@ -10,6 +10,14 @@
 
 #import "RCPurchasesAPI.h"
 
+#if __has_include(<UIKit/UIKit.h>)
+#import <UIKit/UIKit.h>
+#endif
+
+#if __has_include(<AppKit/AppKit.h>)
+#import <AppKit/AppKit.h>
+#endif
+
 @implementation RCPurchasesAPI
 
 bool canI;
@@ -166,6 +174,13 @@ NSURL *url;
     }
     RCPurchaseParams *productParams = [productParamBuilder build];
 
+    if (@available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, visionOS 1.0, *)) {
+        RCPurchaseParams * __unused packageSeatsParams = [[[[RCPurchaseParamsBuilder alloc] initWithPackage:pack]
+                                                           withSeats:3] build];
+        RCPurchaseParams * __unused productSeatsParams = [[[[RCPurchaseParamsBuilder alloc] initWithProduct:storeProduct]
+                                                           withSeats:3] build];
+    }
+
     // Win-back offers
     if (@available(iOS 18.0, macOS 15.0, tvOS 18.0, watchOS 11.0, visionOS 2.0, *)) {
         [p eligibleWinBackOffersForProduct:storeProduct
@@ -225,6 +240,12 @@ NSURL *url;
 
     RCVirtualCurrencies * _Nullable __unused virtualCurrencies = p.cachedVirtualCurrencies;
 
+    [p spendVirtualCurrenciesWithAmounts:@{ @"GLD": @42 }
+                               reference:@"test-123"
+                              completion:^(RCVirtualCurrencies * _Nullable vc, NSError * _Nullable err) {
+
+    }];
+
     if (@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)) {
         [p recordPurchaseForProductID:@"product_id" completion:^(RCStoreTransaction * _Nullable transaction, NSError * _Nullable error) { }];
     }
@@ -270,6 +291,7 @@ NSURL *url;
     switch(o) {
         case RCPurchaseOwnershipTypePurchased:
         case RCPurchaseOwnershipTypeFamilyShared:
+        case RCPurchaseOwnershipTypeAssigned:
         case RCPurchaseOwnershipTypeUnknown:
             NSLog(@"%ld", (long)o);
     }

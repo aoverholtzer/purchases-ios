@@ -21,13 +21,15 @@ import XCTest
 class BaseProductionRemoteConfigIntegrationTests: BaseBackendIntegrationTests {
 
     private static let domain = RemoteConfiguration.defaultDomain
+    private static let epochMillisecondsFloor = Date(timeIntervalSince1970: 1_700_000_000)
 
     private lazy var remoteConfigAPI = self.createRemoteConfigAPI()
     private lazy var appUserID = self.createAppUserID()
 
     func fetchRemoteConfig(
         fetchContext: RemoteConfigFetchContext,
-        manifest: String? = nil
+        manifest: String? = nil,
+        lastRefreshTime: Date? = nil
     ) async throws -> RemoteConfigFetchResult {
         return try await withCheckedThrowingContinuation { continuation in
             self.remoteConfigAPI.getRemoteConfig(
@@ -36,7 +38,8 @@ class BaseProductionRemoteConfigIntegrationTests: BaseBackendIntegrationTests {
                     appUserID: self.appUserID,
                     domain: Self.domain,
                     manifest: manifest,
-                    prefetchedBlobs: []
+                    prefetchedBlobs: [],
+                    lastRefreshTime: lastRefreshTime
                 ),
                 isAppBackgrounded: false
             ) { result in
@@ -70,18 +73,22 @@ class BaseProductionRemoteConfigIntegrationTests: BaseBackendIntegrationTests {
         expect(configuration.manifest).toNot(beEmpty())
     }
 
-    func verifyContainerResponse(_ result: RemoteConfigFetchResult) throws -> RemoteConfiguration {
+    func verifyContainerResponse(
+        _ result: RemoteConfigFetchResult
+    ) throws -> (configuration: RemoteConfiguration, requestDate: Date) {
         expect(result.verificationResult) == .verified
+        let requestDate = try self.verifyServerRequestDate(result.requestDate)
 
         let container = try XCTUnwrap(result.container)
         let configuration = try self.remoteConfiguration(from: container)
         self.verifyRemoteConfiguration(configuration)
 
-        return configuration
+        return (configuration, requestDate)
     }
 
-    func verifyNoContentResponse(_ result: RemoteConfigFetchResult) {
+    func verifyNoContentResponse(_ result: RemoteConfigFetchResult) throws {
         expect(result.verificationResult) == .verified
+        _ = try self.verifyServerRequestDate(result.requestDate)
         expect(result.container).to(beNil())
     }
 
@@ -89,6 +96,13 @@ class BaseProductionRemoteConfigIntegrationTests: BaseBackendIntegrationTests {
         expect(result.verificationResult) == .verified
 
         self.verifyRemoteConfiguration(result.configuration)
+    }
+
+    private func verifyServerRequestDate(_ requestDate: Date?) throws -> Date {
+        let requestDate = try XCTUnwrap(requestDate)
+        expect(requestDate) > Self.epochMillisecondsFloor
+
+        return requestDate
     }
 
 }
@@ -113,12 +127,14 @@ private extension BaseProductionRemoteConfigIntegrationTests {
             apiKey: self.apiKey,
             responseVerificationMode: Self.responseVerificationMode,
             dangerousSettings: DangerousSettings(),
+            deviceIdentifierCollectionMode: .automatic,
             isAppBackgrounded: false,
             preferredLocalesProvider: PreferredLocalesProvider(preferredLocaleOverride: nil)
         )
         let backend = Backend(
             systemInfo: systemInfo,
             eTagManager: ETagManager(),
+            tokenManager: TokenManager(enabled: false, storage: Keychain(access: nil)),
             operationDispatcher: .default,
             attributionFetcher: AttributionFetcher(
                 attributionFactory: AttributionTypeFactory(),
@@ -126,7 +142,11 @@ private extension BaseProductionRemoteConfigIntegrationTests {
             ),
             offlineCustomerInfoCreator: nil,
             diagnosticsTracker: nil,
-            apiSourceProvider: nil
+            apiSourceProvider: nil,
+            timeoutManager: HTTPRequestTimeoutManager(networkTimeout: .default),
+            subscriberDimensionsStore: SubscriberDimensionsStore(
+                deviceCache: DeviceCache(systemInfo: systemInfo, userDefaults: .standard)
+            )
         )
 
         return backend.remoteConfigAPI
@@ -147,15 +167,18 @@ final class ProductionRemoteConfigIntegrationTests: BaseProductionRemoteConfigIn
     }
 
     func testReplayingManifestReturnsNoContent() async throws {
-        let configuration = try self.verifyContainerResponse(
-            try await self.fetchRemoteConfig(fetchContext: .appStart)
-        )
+        let firstResult = try await self.fetchRemoteConfig(fetchContext: .appStart)
+        let (configuration, requestDate) = try self.verifyContainerResponse(firstResult)
 
         // A `.read` context lets the backend honor the refresh-interval fast path and return no content,
         // whereas `.appStart` would force a full resolve and return the config again.
-        let result = try await self.fetchRemoteConfig(fetchContext: .read, manifest: configuration.manifest)
+        let result = try await self.fetchRemoteConfig(
+            fetchContext: .read,
+            manifest: configuration.manifest,
+            lastRefreshTime: requestDate
+        )
 
-        self.verifyNoContentResponse(result)
+        try self.verifyNoContentResponse(result)
     }
 
     func testCanFetchRemoteConfigFromFallbackURL() async throws {
@@ -179,21 +202,44 @@ final class EnforcedProductionRemoteConfigIntegrationTests: BaseProductionRemote
     }
 
     func testVerifiesNoContentResponseWhenVerificationIsEnforced() async throws {
-        let configuration = try self.verifyContainerResponse(
-            try await self.fetchRemoteConfig(fetchContext: .appStart)
-        )
+        let firstResult = try await self.fetchRemoteConfig(fetchContext: .appStart)
+        let (configuration, requestDate) = try self.verifyContainerResponse(firstResult)
 
         // A `.read` context lets the backend honor the refresh-interval fast path and return no content,
         // whereas `.appStart` would force a full resolve and return the config again.
-        let result = try await self.fetchRemoteConfig(fetchContext: .read, manifest: configuration.manifest)
+        let result = try await self.fetchRemoteConfig(
+            fetchContext: .read,
+            manifest: configuration.manifest,
+            lastRefreshTime: requestDate
+        )
 
-        self.verifyNoContentResponse(result)
+        try self.verifyNoContentResponse(result)
     }
 
     func testVerifiesFallbackResponseWhenVerificationIsEnforced() async throws {
         let result = try await self.fetchRemoteConfigFallback()
 
         try self.verifyRemoteConfigFallbackResponse(result)
+    }
+
+    func testVerifiesNotModifiedFallbackResponseWhenVerificationIsEnforced() async throws {
+        let firstResult = try await self.fetchRemoteConfigFallback()
+        try self.verifyRemoteConfigFallbackResponse(firstResult)
+
+        self.logger.clearMessages()
+
+        let secondResult = try await self.fetchRemoteConfigFallback()
+
+        try self.verifyRemoteConfigFallbackResponse(secondResult)
+        expect(secondResult.configuration) == firstResult.configuration
+
+        let expectedRequest = HTTPRequest(
+            method: .get,
+            path: .remoteConfigFallback(domain: RemoteConfiguration.defaultDomain)
+        )
+        self.logger.verifyMessageWasLogged(
+            Strings.network.api_request_completed(expectedRequest, httpCode: .notModified, metadata: nil)
+        )
     }
 
 }

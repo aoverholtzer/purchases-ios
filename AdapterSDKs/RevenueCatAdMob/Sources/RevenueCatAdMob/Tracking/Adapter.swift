@@ -9,7 +9,7 @@ import Foundation
 #if os(iOS) && canImport(GoogleMobileAds)
 import GoogleMobileAds
 import ObjectiveC.runtime
-@_spi(Experimental) import RevenueCat
+import RevenueCat
 
 @available(iOS 15.0, *)
 internal extension Tracking {
@@ -135,6 +135,26 @@ internal extension Tracking {
             }
         }
 
+        @MainActor
+        func trackRewardEarnedWithoutVerification(for fullScreenAd: AnyObject) {
+            guard let trackingMetadata = self.fullScreenDelegateStore
+                .retrieve(for: fullScreenAd)?
+                .rewardTrackingMetadata() else { return }
+
+            self.trackIfConfigured {
+                let data = AdRewardEarnedUnverified(
+                    networkName: trackingMetadata.networkName,
+                    mediatorName: trackingMetadata.mediatorName,
+                    adFormat: trackingMetadata.adFormat,
+                    placement: trackingMetadata.placement,
+                    adUnitId: trackingMetadata.adUnitId,
+                    impressionId: trackingMetadata.impressionId,
+                    rewardVerificationEnabled: false
+                )
+                self.tracker.trackAdRewardEarnedUnverified(data)
+            }
+        }
+
         internal static func mapPrecision(_ precision: GoogleMobileAds.AdValuePrecision) -> AdRevenue.Precision {
             switch precision {
             case .precise: return .exact
@@ -224,7 +244,7 @@ internal extension Tracking {
 
         // MARK: - Helpers
 
-        private static func networkName(from responseInfo: GoogleMobileAds.ResponseInfo?) -> String {
+        static func networkName(from responseInfo: GoogleMobileAds.ResponseInfo?) -> String {
             responseInfo?.loadedAdNetworkResponseInfo?.adNetworkClassName ?? self.fallbackValue
         }
 

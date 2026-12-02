@@ -15,7 +15,7 @@
 import Nimble
 import XCTest
 
-@_spi(Internal) @_spi(Experimental) @testable import RevenueCat
+@_spi(Internal) @testable import RevenueCat
 
 @MainActor
 final class PurchasesRewardVerificationTests: BasePurchasesTests {
@@ -31,64 +31,119 @@ final class PurchasesRewardVerificationTests: BasePurchasesTests {
         self.setupPurchases()
     }
 
+    private func fetchRewardVerificationStatus(
+        clientTransactionID: String,
+        adUnitID: String?
+    ) async throws -> RewardVerificationPollStatus {
+        try await self.purchases.fetchRewardVerificationStatus(
+            clientTransactionID: clientTransactionID,
+            adUnitID: adUnitID,
+            appUserID: self.identityManager.currentAppUserID
+        )
+    }
+
+    private func pollRewardVerification(
+        clientTransactionID: String,
+        trackingMetadata: RewardedAdTrackingMetadata? = nil,
+        poller: RewardVerification.Poller
+    ) async -> RewardVerificationResult {
+        await self.purchases.pollRewardVerification(
+            clientTransactionID: clientTransactionID,
+            trackingMetadata: trackingMetadata,
+            poller: poller
+        )
+    }
+
     func testFetchRewardVerificationStatusMapsUnknownStatusToUnknown() async throws {
         let transactionID = "AABBCCDD-1111-2222-3333-444455556666"
-        try self.mockAdsAPI.stubbedGetRewardVerificationStatusResult = .success(.init(status: .unknown))
+        try self.mockAdsAPI.stubbedGetRewardVerificationStatusResult = .success(
+            .init(status: .unknown, customerInfo: nil)
+        )
 
-        let status = try await self.purchases.fetchRewardVerificationStatus(clientTransactionID: transactionID)
+        let status = try await self.fetchRewardVerificationStatus(
+            clientTransactionID: transactionID,
+            adUnitID: nil
+        )
 
         expect(status) == .unknown
         expect(try self.mockAdsAPI.invokedGetRewardVerificationStatusCount) == 1
         expect(try self.mockAdsAPI.invokedGetRewardVerificationStatusParameters?.appUserID)
             == self.identityManager.currentAppUserID
         expect(try self.mockAdsAPI.invokedGetRewardVerificationStatusParameters?.clientTransactionID) == transactionID
+        expect(try self.mockAdsAPI.invokedGetRewardVerificationStatusParameters?.adUnitID).to(beNil())
+    }
+
+    func testFetchRewardVerificationStatusForwardsAdUnitID() async throws {
+        try self.mockAdsAPI.stubbedGetRewardVerificationStatusResult = .success(
+            .init(status: .pending, customerInfo: nil)
+        )
+
+        _ = try await self.fetchRewardVerificationStatus(clientTransactionID: "tx-id", adUnitID: "ad-unit")
+
+        expect(try self.mockAdsAPI.invokedGetRewardVerificationStatusParameters?.adUnitID) == "ad-unit"
+    }
+
+    func testFetchRewardVerificationStatusRequestsGivenAppUserID() async throws {
+        try self.mockAdsAPI.stubbedGetRewardVerificationStatusResult = .success(
+            .init(status: .pending, customerInfo: nil)
+        )
+
+        _ = try await self.purchases.fetchRewardVerificationStatus(
+            clientTransactionID: "tx-id",
+            adUnitID: nil,
+            appUserID: "other-user"
+        )
+
+        expect(try self.mockAdsAPI.invokedGetRewardVerificationStatusParameters?.appUserID) == "other-user"
     }
 
     func testFetchRewardVerificationStatusMapsVerifiedStatusWithVirtualCurrencyReward() async throws {
         let reward = try XCTUnwrap(VirtualCurrencyReward(code: "coins", amount: 10))
         try self.mockAdsAPI.stubbedGetRewardVerificationStatusResult = .success(
-            .init(status: .verified(.virtualCurrency(reward)))
+            .init(status: .verified(.virtualCurrency(reward)), customerInfo: nil)
         )
 
-        let status = try await self.purchases.fetchRewardVerificationStatus(clientTransactionID: "tx-id")
+        let status = try await self.fetchRewardVerificationStatus(clientTransactionID: "tx-id", adUnitID: nil)
 
         expect(status) == .verified(.virtualCurrency(reward))
     }
 
     func testFetchRewardVerificationStatusMapsVerifiedStatusWithNoReward() async throws {
         try self.mockAdsAPI.stubbedGetRewardVerificationStatusResult = .success(
-            .init(status: .verified(.noReward))
+            .init(status: .verified(.noReward), customerInfo: nil)
         )
 
-        let status = try await self.purchases.fetchRewardVerificationStatus(clientTransactionID: "tx-id")
+        let status = try await self.fetchRewardVerificationStatus(clientTransactionID: "tx-id", adUnitID: nil)
 
         expect(status) == .verified(.noReward)
     }
 
     func testFetchRewardVerificationStatusMapsVerifiedStatusWithUnsupportedReward() async throws {
         try self.mockAdsAPI.stubbedGetRewardVerificationStatusResult = .success(
-            .init(status: .verified(.unsupportedReward))
+            .init(status: .verified(.unsupportedReward), customerInfo: nil)
         )
 
-        let status = try await self.purchases.fetchRewardVerificationStatus(clientTransactionID: "tx-id")
+        let status = try await self.fetchRewardVerificationStatus(clientTransactionID: "tx-id", adUnitID: nil)
 
         expect(status) == .verified(.unsupportedReward)
     }
 
     func testFetchRewardVerificationStatusMapsPendingStatus() async throws {
-        try self.mockAdsAPI.stubbedGetRewardVerificationStatusResult = .success(.init(status: .pending))
+        try self.mockAdsAPI.stubbedGetRewardVerificationStatusResult = .success(
+            .init(status: .pending, customerInfo: nil)
+        )
 
-        let status = try await self.purchases.fetchRewardVerificationStatus(clientTransactionID: "tx-id")
+        let status = try await self.fetchRewardVerificationStatus(clientTransactionID: "tx-id", adUnitID: nil)
 
         expect(status) == .pending
     }
 
     func testFetchRewardVerificationStatusMapsFailedStatus() async throws {
         try self.mockAdsAPI.stubbedGetRewardVerificationStatusResult = .success(
-            .init(status: .failed(.init(reason: nil, message: nil)))
+            .init(status: .failed(.init(reason: nil, message: nil)), customerInfo: nil)
         )
 
-        let status = try await self.purchases.fetchRewardVerificationStatus(clientTransactionID: "tx-id")
+        let status = try await self.fetchRewardVerificationStatus(clientTransactionID: "tx-id", adUnitID: nil)
 
         expect(status) == .failed(reason: nil, message: nil)
     }
@@ -98,10 +153,10 @@ final class PurchasesRewardVerificationTests: BasePurchasesTests {
             .init(status: .failed(.init(
                 reason: "no_access",
                 message: "AdMob server-side reward verification is not enabled for this app."
-            )))
+            )), customerInfo: nil)
         )
 
-        let status = try await self.purchases.fetchRewardVerificationStatus(clientTransactionID: "tx-id")
+        let status = try await self.fetchRewardVerificationStatus(clientTransactionID: "tx-id", adUnitID: nil)
 
         expect(status) == .failed(
             reason: "no_access",
@@ -109,12 +164,24 @@ final class PurchasesRewardVerificationTests: BasePurchasesTests {
         )
     }
 
+    func testFetchRewardVerificationStatusForwardsCustomerInfo() async throws {
+        let reward = try XCTUnwrap(EntitlementReward(identifier: "pro", expiresAt: Date()))
+        let customerInfo = try Self.makeCustomerInfoWithEntitlement("pro")
+        try self.mockAdsAPI.stubbedGetRewardVerificationStatusResult = .success(
+            .init(status: .verified(.entitlement(reward)), customerInfo: customerInfo)
+        )
+
+        let status = try await self.fetchRewardVerificationStatus(clientTransactionID: "tx-id", adUnitID: nil)
+
+        expect(status) == .verified(reward: .entitlement(reward), moreRewards: [], customerInfo: customerInfo)
+    }
+
     func testFetchRewardVerificationStatusForwardsBackendError() async throws {
         let backendError: BackendError = .networkError(.offlineConnection())
         try self.mockAdsAPI.stubbedGetRewardVerificationStatusResult = .failure(backendError)
 
         do {
-            _ = try await self.purchases.fetchRewardVerificationStatus(clientTransactionID: "tx-id")
+            _ = try await self.fetchRewardVerificationStatus(clientTransactionID: "tx-id", adUnitID: nil)
             fail("Expected fetchRewardVerificationStatus to throw")
         } catch {
             expect(error).to(matchError(backendError))
@@ -135,7 +202,7 @@ extension PurchasesRewardVerificationTests {
         let reward = try XCTUnwrap(VirtualCurrencyReward(code: "coins", amount: 3))
         let poller = self.makeStubPoller(statuses: [.verified(.virtualCurrency(reward))])
 
-        let result = await self.purchases.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
+        let result = await self.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
 
         expect(result.verifiedReward) == .virtualCurrency(reward)
     }
@@ -143,7 +210,7 @@ extension PurchasesRewardVerificationTests {
     func testPollRewardVerificationReturnsVerifiedWithNoReward() async {
         let poller = self.makeStubPoller(statuses: [.verified(.noReward)])
 
-        let result = await self.purchases.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
+        let result = await self.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
 
         expect(result) == .verified(.noReward)
     }
@@ -151,7 +218,7 @@ extension PurchasesRewardVerificationTests {
     func testPollRewardVerificationReturnsVerifiedWithUnsupportedReward() async {
         let poller = self.makeStubPoller(statuses: [.verified(.unsupportedReward)])
 
-        let result = await self.purchases.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
+        let result = await self.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
 
         expect(result) == .verified(.unsupportedReward)
     }
@@ -159,7 +226,7 @@ extension PurchasesRewardVerificationTests {
     func testPollRewardVerificationReturnsFailed() async {
         let poller = self.makeStubPoller(statuses: [.failed(reason: nil, message: nil)])
 
-        let result = await self.purchases.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
+        let result = await self.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
 
         expect(result) == .failed
     }
@@ -168,7 +235,7 @@ extension PurchasesRewardVerificationTests {
         let reward = try XCTUnwrap(VirtualCurrencyReward(code: "coins", amount: 4))
         let poller = self.makeStubPoller(statuses: [.verified(.virtualCurrency(reward))])
 
-        _ = await self.purchases.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
+        _ = await self.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
 
         expect(self.mockVirtualCurrencyManager.invalidateVirtualCurrenciesCacheCallCount) == 1
     }
@@ -176,7 +243,7 @@ extension PurchasesRewardVerificationTests {
     func testPollRewardVerificationDoesNotInvalidateCacheOnNoReward() async {
         let poller = self.makeStubPoller(statuses: [.verified(.noReward)])
 
-        _ = await self.purchases.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
+        _ = await self.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
 
         expect(self.mockVirtualCurrencyManager.invalidateVirtualCurrenciesCacheCallCount) == 0
     }
@@ -184,7 +251,7 @@ extension PurchasesRewardVerificationTests {
     func testPollRewardVerificationDoesNotInvalidateCacheOnUnsupportedReward() async {
         let poller = self.makeStubPoller(statuses: [.verified(.unsupportedReward)])
 
-        _ = await self.purchases.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
+        _ = await self.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
 
         expect(self.mockVirtualCurrencyManager.invalidateVirtualCurrenciesCacheCallCount) == 0
     }
@@ -192,50 +259,84 @@ extension PurchasesRewardVerificationTests {
     func testPollRewardVerificationDoesNotInvalidateCacheOnFailed() async {
         let poller = self.makeStubPoller(statuses: [.failed(reason: nil, message: nil)])
 
-        _ = await self.purchases.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
+        _ = await self.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
 
         expect(self.mockVirtualCurrencyManager.invalidateVirtualCurrenciesCacheCallCount) == 0
     }
 
-    func testPollRewardVerificationFetchesCustomerInfoOnEntitlementReward() async throws {
+    func testPollRewardVerificationDoesNotFetchCustomerInfoOnEntitlementRewardWithoutCustomerInfo() async throws {
         let reward = try XCTUnwrap(EntitlementReward(identifier: "pro", expiresAt: Date()))
         let before = self.backend.getCustomerInfoCallCount
         let poller = self.makeStubPoller(statuses: [.verified(.entitlement(reward))])
 
-        let result = await self.purchases.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
+        let result = await self.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
 
         expect(result.verifiedReward) == .entitlement(reward)
-        expect(self.backend.getCustomerInfoCallCount) > before
+        expect(self.backend.getCustomerInfoCallCount) == before
         expect(self.mockVirtualCurrencyManager.invalidateVirtualCurrenciesCacheCallCount) == 0
     }
 
-    func testPollRewardVerificationFailsWhenEntitlementCustomerInfoRefreshFails() async throws {
+    func testPollRewardVerificationCachesEmbeddedCustomerInfoOnEntitlementRewardWithoutFetching() async throws {
         let reward = try XCTUnwrap(EntitlementReward(identifier: "pro", expiresAt: Date()))
-        self.backend.overrideCustomerInfoResult = .failure(makeTerminalBackendError())
+        let customerInfo = try Self.makeCustomerInfoWithEntitlement("pro")
         let before = self.backend.getCustomerInfoCallCount
-        let poller = self.makeStubPoller(statuses: [.verified(.entitlement(reward))])
+        let poller = self.makeStubPoller(statuses: [
+            .verified(reward: .entitlement(reward), moreRewards: [], customerInfo: customerInfo)
+        ])
 
-        let result = await self.purchases.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
+        let result = await self.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
 
-        expect(result) == .failed
-        expect(result.verifiedReward).to(beNil())
-        expect(self.backend.getCustomerInfoCallCount) == before + 1
-        self.logger.verifyMessageWasLogged(
-            AdsStrings.reward_verification_completed(result: .failed, transactionID: "tx-1"),
-            level: .info
-        )
-        self.logger.verifyMessageWasNotLogged(
-            AdsStrings.reward_verification_completed(
-                result: .verified(.entitlement(reward)), transactionID: "tx-1"
-            )
-        )
+        expect(result.verifiedReward) == .entitlement(reward)
+        expect(self.backend.getCustomerInfoCallCount) == before
+        expect(try self.customerInfoManager.cachedCustomerInfo(appUserID: self.identityManager.currentAppUserID))
+            == customerInfo
+        await expect(self.purchasesDelegate.customerInfo).toEventually(equal(customerInfo))
+        expect(self.purchasesDelegate.customerInfo?.entitlements["pro"]).toNot(beNil())
     }
 
-    func testTransientServerErrorsAreRetriableForEntitlementRefresh() {
-        for statusCode in [502, 503] {
-            let error = makePollingError(statusCode: statusCode, backendCode: .internalServerError)
-            expect(error.isTransient).to(beTrue(), description: "status \(statusCode) should be transient")
-        }
+    func testPollRewardVerificationMultiGrantCachesEmbeddedCustomerInfoWithoutFetching() async throws {
+        let virtualCurrency = try XCTUnwrap(VirtualCurrencyReward(code: "coins", amount: 5))
+        let entitlement = try XCTUnwrap(EntitlementReward(identifier: "pro", expiresAt: Date()))
+        let customerInfo = try Self.makeCustomerInfoWithEntitlement("pro")
+        let before = self.backend.getCustomerInfoCallCount
+        let poller = self.makeStubPoller(statuses: [
+            .verified(reward: .virtualCurrency(virtualCurrency),
+                      moreRewards: [.entitlement(entitlement)],
+                      customerInfo: customerInfo)
+        ])
+
+        let result = await self.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
+
+        expect(result.moreRewards) == [.entitlement(entitlement)]
+        expect(self.mockVirtualCurrencyManager.invalidateVirtualCurrenciesCacheCallCount) == 1
+        expect(self.backend.getCustomerInfoCallCount) == before
+        await expect(self.purchasesDelegate.customerInfo).toEventually(equal(customerInfo))
+    }
+
+    private static func makeCustomerInfoWithEntitlement(_ identifier: String) throws -> CustomerInfo {
+        return try CustomerInfo(data: [
+            "request_date": "2026-05-16T12:00:00Z",
+            "subscriber": [
+                "first_seen": "2026-05-16T12:00:00Z",
+                "original_app_user_id": BasePurchasesTests.appUserID,
+                "other_purchases": [:] as [String: Any],
+                "subscriptions": [
+                    "rc_ad_\(identifier)": [
+                        "purchase_date": "2026-05-16T12:00:00Z",
+                        "expires_date": "2026-06-16T12:00:00Z",
+                        "period_type": "normal",
+                        "store": "promotional"
+                    ]
+                ],
+                "entitlements": [
+                    identifier: [
+                        "product_identifier": "rc_ad_\(identifier)",
+                        "purchase_date": "2026-05-16T12:00:00Z",
+                        "expires_date": "2026-06-16T12:00:00Z"
+                    ]
+                ]
+            ] as [String: Any]
+        ])
     }
 
     func testPollRewardVerificationDoesNotFetchCustomerInfoOnVirtualCurrencyReward() async throws {
@@ -243,45 +344,258 @@ extension PurchasesRewardVerificationTests {
         let before = self.backend.getCustomerInfoCallCount
         let poller = self.makeStubPoller(statuses: [.verified(.virtualCurrency(reward))])
 
-        _ = await self.purchases.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
+        _ = await self.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
 
         expect(self.backend.getCustomerInfoCallCount) == before
     }
 
-    func testPollRewardVerificationMultiGrantInvalidatesVCCacheAndFetchesCustomerInfo() async throws {
+    func testPollRewardVerificationMultiGrantInvalidatesVCCacheWithoutFetchingCustomerInfo() async throws {
         let virtualCurrency = try XCTUnwrap(VirtualCurrencyReward(code: "coins", amount: 5))
         let entitlement = try XCTUnwrap(EntitlementReward(identifier: "pro", expiresAt: Date()))
         let before = self.backend.getCustomerInfoCallCount
         let poller = self.makeStubPoller(statuses: [
-            .verified(reward: .virtualCurrency(virtualCurrency), moreRewards: [.entitlement(entitlement)])
+            .verified(reward: .virtualCurrency(virtualCurrency),
+                      moreRewards: [.entitlement(entitlement)],
+                      customerInfo: nil)
         ])
 
-        let result = await self.purchases.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
+        let result = await self.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
 
         expect(self.mockVirtualCurrencyManager.invalidateVirtualCurrenciesCacheCallCount) == 1
-        expect(self.backend.getCustomerInfoCallCount) > before
+        expect(self.backend.getCustomerInfoCallCount) == before
         expect(result.verifiedReward) == .virtualCurrency(virtualCurrency)
         expect(result.moreRewards) == [.entitlement(entitlement)]
     }
 
-    func testPollRewardVerificationMultiGrantFailsWhenEntitlementRefreshFails() async throws {
+    func testPollRewardVerificationCachesEmbeddedCustomerInfoUnderUserPolledFor() async throws {
+        let reward = try XCTUnwrap(EntitlementReward(identifier: "pro", expiresAt: Date()))
+        let customerInfo = try Self.makeCustomerInfoWithEntitlement("pro")
+        let originalAppUserID = self.identityManager.currentAppUserID
+        let newAppUserID = "other-user"
+        let identityManager = try XCTUnwrap(self.identityManager)
+        let statusPoller = UserSwitchingStatusPoller(statuses: [
+            .pending,
+            .verified(reward: .entitlement(reward), moreRewards: [], customerInfo: customerInfo)
+        ]) { identityManager.mockAppUserID = newAppUserID }
+        let poller = makePoller(statusPoller: statusPoller, sleeper: RecordingSleeper())
+
+        _ = await self.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
+
+        expect(statusPoller.receivedAppUserIDs) == [originalAppUserID, originalAppUserID]
+        expect(try self.customerInfoManager.cachedCustomerInfo(appUserID: originalAppUserID)) == customerInfo
+        expect(try self.customerInfoManager.cachedCustomerInfo(appUserID: newAppUserID)).to(beNil())
+        await expect(self.purchasesDelegate.customerInfo).toNever(equal(customerInfo), until: .milliseconds(200))
+    }
+
+}
+
+private final class UserSwitchingStatusPoller: RewardVerificationStatusPolling, @unchecked Sendable {
+
+    private var statuses: [RewardVerificationPollStatus]
+    private let onPoll: () -> Void
+    private(set) var receivedAppUserIDs: [String] = []
+
+    init(statuses: [RewardVerificationPollStatus], onPoll: @escaping () -> Void) {
+        self.statuses = statuses
+        self.onPoll = onPoll
+    }
+
+    func pollStatus(clientTransactionID: String, appUserID: String) async throws -> RewardVerificationPollStatus {
+        self.receivedAppUserIDs.append(appUserID)
+        self.onPoll()
+        return self.statuses.removeFirst()
+    }
+
+}
+
+// MARK: - pollRewardVerification tracking
+
+@available(iOS 15.0, tvOS 15.0, macOS 12.0, watchOS 8.0, *)
+extension PurchasesRewardVerificationTests {
+
+    private func makeTrackingMetadata() -> RewardedAdTrackingMetadata {
+        .init(
+            networkName: "AdMob",
+            mediatorName: .adMob,
+            adFormat: .rewarded,
+            placement: "home_screen",
+            adUnitId: "ca-app-pub-123",
+            impressionId: "impression-123"
+        )
+    }
+
+    func testPublicRewardVerificationContinuesWithoutAnalyticsWhileAdTrackingIsDisabled() async throws {
+        try AvailabilityChecks.iOS15APIAvailableOrSkipTest()
+        let reward = try XCTUnwrap(VirtualCurrencyReward(code: "coins", amount: 3))
+        try self.mockAdsAPI.stubbedGetRewardVerificationStatusResult = .success(
+            .init(status: .verified(.virtualCurrency(reward)), customerInfo: nil)
+        )
+        self.purchases.adTracker.isEnabled = false
+
+        let result = await self.purchases.pollRewardVerification(
+            clientTransactionID: "tx-disabled-tracking",
+            trackingMetadata: self.makeTrackingMetadata()
+        )
+
+        expect(result.verifiedReward) == .virtualCurrency(reward)
+        expect(try self.mockAdsAPI.invokedGetRewardVerificationStatusCount) == 1
+        expect(self.mockVirtualCurrencyManager.invalidateVirtualCurrenciesCacheCallCount) == 1
+        await expect { try await self.mockEventsManager.trackedAdEvents.count }
+            .toNever(beGreaterThan(0), until: .milliseconds(100))
+    }
+
+    func testPollRewardVerificationWithNilTrackingMetadataTracksNothing() async throws {
+        try AvailabilityChecks.iOS15APIAvailableOrSkipTest()
+        let reward = try XCTUnwrap(VirtualCurrencyReward(code: "coins", amount: 3))
+        let poller = self.makeStubPoller(statuses: [.verified(.virtualCurrency(reward))])
+
+        _ = await self.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
+
+        await expect { try await self.mockEventsManager.trackedAdEvents }.toEventually(beEmpty())
+    }
+
+    func testPollRewardVerificationTracksEarnedUnverifiedEvent() async throws {
+        try AvailabilityChecks.iOS15APIAvailableOrSkipTest()
+        let reward = try XCTUnwrap(VirtualCurrencyReward(code: "coins", amount: 3))
+        let poller = self.makeStubPoller(statuses: [.verified(.virtualCurrency(reward))])
+
+        _ = await self.pollRewardVerification(
+            clientTransactionID: "tx-1",
+            trackingMetadata: self.makeTrackingMetadata(),
+            poller: poller
+        )
+
+        await expect { try await self.mockEventsManager.trackedAdEvents }.toEventually(haveCount(3))
+
+        let trackedEvents = try await self.mockEventsManager.trackedAdEvents // earned, verified, granted
+        guard case let .rewardEarnedUnverified(_, eventData) = trackedEvents.first else {
+            return fail("Expected AdEvent.rewardEarnedUnverified but got \(String(describing: trackedEvents.first))")
+        }
+        expect(eventData.networkName) == "AdMob"
+        expect(eventData.mediatorName) == .adMob
+        expect(eventData.adFormat) == .rewarded
+        expect(eventData.placement) == "home_screen"
+        expect(eventData.adUnitId) == "ca-app-pub-123"
+        expect(eventData.impressionId) == "impression-123"
+        expect(eventData.rewardVerificationEnabled) == true
+    }
+
+    func testPollRewardVerificationTracksVerifiedAndGrantedEventsOnVirtualCurrencyReward() async throws {
+        try AvailabilityChecks.iOS15APIAvailableOrSkipTest()
+        let reward = try XCTUnwrap(VirtualCurrencyReward(code: "coins", amount: 3))
+        let poller = self.makeStubPoller(statuses: [.verified(.virtualCurrency(reward))])
+
+        _ = await self.pollRewardVerification(
+            clientTransactionID: "tx-1",
+            trackingMetadata: self.makeTrackingMetadata(),
+            poller: poller
+        )
+
+        await expect { try await self.mockEventsManager.trackedAdEvents }.toEventually(haveCount(3))
+
+        let trackedEvents = try await self.mockEventsManager.trackedAdEvents // earned, verified, granted
+        guard case .rewardVerified = trackedEvents[1] else {
+            return fail("Expected AdEvent.rewardVerified but got \(trackedEvents[1])")
+        }
+
+        guard case let .rewardGranted(_, grantedData) = trackedEvents[2] else {
+            return fail("Expected AdEvent.rewardGranted but got \(trackedEvents[2])")
+        }
+        expect(grantedData.reward.virtualCurrency?.code) == "coins"
+    }
+
+    func testPollRewardVerificationDoesNotTrackGrantedEventOnNoReward() async throws {
+        try AvailabilityChecks.iOS15APIAvailableOrSkipTest()
+        let poller = self.makeStubPoller(statuses: [.verified(.noReward)])
+
+        _ = await self.pollRewardVerification(
+            clientTransactionID: "tx-1",
+            trackingMetadata: self.makeTrackingMetadata(),
+            poller: poller
+        )
+
+        await expect { try await self.mockEventsManager.trackedAdEvents }.toEventually(haveCount(2))
+
+        let trackedEvents = try await self.mockEventsManager.trackedAdEvents // earned, verified — no granted
+        expect(trackedEvents.contains { if case .rewardGranted = $0 { return true }; return false }) == false
+    }
+
+    func testPollRewardVerificationTracksOneGrantedEventPerRewardOnMultiGrant() async throws {
+        try AvailabilityChecks.iOS15APIAvailableOrSkipTest()
         let virtualCurrency = try XCTUnwrap(VirtualCurrencyReward(code: "coins", amount: 5))
         let entitlement = try XCTUnwrap(EntitlementReward(identifier: "pro", expiresAt: Date()))
-        self.backend.overrideCustomerInfoResult = .failure(makeTerminalBackendError())
         let poller = self.makeStubPoller(statuses: [
-            .verified(reward: .virtualCurrency(virtualCurrency), moreRewards: [.entitlement(entitlement)])
+            .verified(reward: .virtualCurrency(virtualCurrency),
+                      moreRewards: [.entitlement(entitlement)],
+                      customerInfo: nil)
         ])
 
-        let result = await self.purchases.pollRewardVerification(clientTransactionID: "tx-1", poller: poller)
+        _ = await self.pollRewardVerification(
+            clientTransactionID: "tx-1",
+            trackingMetadata: self.makeTrackingMetadata(),
+            poller: poller
+        )
 
-        expect(result) == .failed
-        expect(self.mockVirtualCurrencyManager.invalidateVirtualCurrenciesCacheCallCount) == 1
+        await expect { try await self.mockEventsManager.trackedAdEvents }.toEventually(haveCount(4))
+
+        let trackedEvents = try await self.mockEventsManager.trackedAdEvents
+        let grantedEvents = trackedEvents.compactMap { event -> AdRewardGranted? in
+            guard case let .rewardGranted(_, data) = event else { return nil }
+            return data
+        }
+        expect(grantedEvents.count) == 2
+        let grantedRewards = grantedEvents.map(\.reward)
+        expect(grantedRewards).to(contain(.virtualCurrency(virtualCurrency)))
+        expect(grantedRewards).to(contain(.entitlement(entitlement)))
+    }
+
+    func testPollRewardVerificationTracksFailedToVerifyEvent() async throws {
+        try AvailabilityChecks.iOS15APIAvailableOrSkipTest()
+        let poller = self.makeStubPoller(statuses: [.failed(reason: "no_reward_rule", message: "nope")])
+
+        _ = await self.pollRewardVerification(
+            clientTransactionID: "tx-1",
+            trackingMetadata: self.makeTrackingMetadata(),
+            poller: poller
+        )
+
+        await expect { try await self.mockEventsManager.trackedAdEvents }.toEventually(haveCount(2))
+
+        let trackedEvents = try await self.mockEventsManager.trackedAdEvents // earned, failed-to-verify
+        guard case let .rewardFailedToVerify(_, failedData) = trackedEvents[1] else {
+            return fail("Expected AdEvent.rewardFailedToVerify but got \(trackedEvents[1])")
+        }
+        expect(failedData.failureReason) == .backendError(reason: "no_reward_rule")
+    }
+
+    func testPollRewardVerificationTracksCancellation() async throws {
+        try AvailabilityChecks.iOS15APIAvailableOrSkipTest()
+        let poller = self.makeStubPoller(statuses: [.pending, .verified(.noReward)])
+
+        let task = Task {
+            await self.pollRewardVerification(
+                clientTransactionID: "tx-1",
+                trackingMetadata: self.makeTrackingMetadata(),
+                poller: poller
+            )
+        }
+        task.cancel()
+        _ = await task.value
+
+        await expect { try await self.mockEventsManager.trackedAdEvents }.toEventually(haveCount(2))
+
+        let trackedEvents = try await self.mockEventsManager.trackedAdEvents // earned, failed-to-verify
+        guard case let .rewardFailedToVerify(_, failedData) = trackedEvents[1] else {
+            return fail("Expected AdEvent.rewardFailedToVerify but got \(trackedEvents[1])")
+        }
+        expect(failedData.failureReason) == .cancelled
     }
 
 }
 
 // MARK: - generateRewardVerificationToken
 
+@available(iOS 15.0, tvOS 15.0, macOS 12.0, watchOS 8.0, *)
 extension PurchasesRewardVerificationTests {
 
     func testGenerateRewardVerificationTokenReturnsValidUUID() {

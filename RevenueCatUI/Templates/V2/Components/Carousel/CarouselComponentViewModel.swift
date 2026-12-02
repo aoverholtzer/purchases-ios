@@ -20,7 +20,7 @@ import SwiftUI
 typealias PresentedCarouselPartial = PaywallComponent.PartialCarouselComponent
 
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
-class CarouselComponentViewModel {
+class CarouselComponentViewModel: OfferEligibilityVisibilityDependency {
 
     private let localizationProvider: LocalizationProvider
     let uiConfigProvider: UIConfigProvider
@@ -29,6 +29,7 @@ class CarouselComponentViewModel {
     private let pageContextNames: [String?]
 
     private let presentedOverrides: PresentedOverrides<PresentedCarouselPartial>?
+    let dependsOnOfferEligibility: Bool
 
     init(
         localizationProvider: LocalizationProvider,
@@ -43,7 +44,9 @@ class CarouselComponentViewModel {
         self.pageStackViewModels = pageStackViewModels
         self.pageContextNames = component.pages.map(\.name)
 
-        self.presentedOverrides = self.component.overrides?.toPresentedOverrides(discardRules: discardRules)
+        let presentedOverrides = component.overrides?.toPresentedOverrides(discardRules: discardRules)
+        self.presentedOverrides = presentedOverrides
+        self.dependsOnOfferEligibility = presentedOverrides?.contains(where: \.dependsOnOfferEligibility) ?? false
     }
 
     var componentName: String? {
@@ -54,6 +57,19 @@ class CarouselComponentViewModel {
         guard self.pageContextNames.indices.contains(index) else { return nil }
 
         return self.pageContextNames[index]
+    }
+
+    /// Index into `pageStackViewModels`. Outlives the carousel view, so
+    /// a carousel recreated after a tab switch resumes on this page.
+    var lastVisiblePageIndex: Int?
+
+    /// The page to start on when the carousel view is (re)created.
+    func startPageIndex(initialPageIndex: Int) -> Int {
+        guard let lastVisiblePageIndex, self.pageStackViewModels.indices.contains(lastVisiblePageIndex) else {
+            return initialPageIndex
+        }
+
+        return lastVisiblePageIndex
     }
 
     /// Invoked each time the carousel's `onAppear` fires. Set in tests to detect that the
@@ -71,12 +87,14 @@ class CarouselComponentViewModel {
         isEligibleForPromoOffer: Bool,
         selectedPackageId: String?,
         customVariables: [String: CustomVariableValue],
+        windowSize: CGSize? = nil,
         colorScheme: ColorScheme,
         @ViewBuilder apply: @escaping (CarouselComponentStyle) -> some View
     ) -> some View {
         let conditionContext = self.uiConfigProvider.conditionContext(
             selectedPackageId: selectedPackageId,
-            customVariables: customVariables
+            customVariables: customVariables,
+            windowSize: windowSize
         )
         let partial = PresentedCarouselPartial.buildPartial(
             state: state,
@@ -108,6 +126,33 @@ class CarouselComponentViewModel {
         )
 
         apply(style)
+    }
+
+    // swiftlint:disable:next function_parameter_count
+    func visible(
+        state: ComponentViewState,
+        condition: ScreenCondition,
+        isEligibleForIntroOffer: Bool,
+        isEligibleForPromoOffer: Bool,
+        selectedPackageId: String?,
+        customVariables: [String: CustomVariableValue],
+        windowSize: CGSize? = nil
+    ) -> Bool {
+        let conditionContext = self.uiConfigProvider.conditionContext(
+            selectedPackageId: selectedPackageId,
+            customVariables: customVariables,
+            windowSize: windowSize
+        )
+
+        let partial = PresentedCarouselPartial.buildPartial(
+            state: state,
+            condition: condition,
+            isEligibleForIntroOffer: isEligibleForIntroOffer,
+            isEligibleForPromoOffer: isEligibleForPromoOffer,
+            conditionContext: conditionContext,
+            with: self.presentedOverrides
+        )
+        return partial?.visible ?? self.component.visible ?? true
     }
 
 }

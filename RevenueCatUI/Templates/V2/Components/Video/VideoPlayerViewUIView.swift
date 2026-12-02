@@ -23,8 +23,8 @@ import UIKit
 
 extension AVPlayer: VideoPlaybackController {
 
-    var isPlaying: Bool {
-        return timeControlStatus == .playing
+    var isPlaybackRequested: Bool {
+        return rate != 0
     }
 
 }
@@ -40,18 +40,22 @@ struct VideoPlayerUIView: UIViewControllerRepresentable {
     let loopVideo: Bool
     let muteAudio: Bool
 
+    @Environment(\.isPaywallPageActive) private var isPaywallPageActive
+
     func makeCoordinator() -> Coordinator {
         Coordinator(
             videoURL: videoURL,
             shouldAutoPlay: shouldAutoPlay,
             loopVideo: loopVideo,
-            muteAudio: muteAudio
+            muteAudio: muteAudio,
+            isPlaybackEnabled: isPaywallPageActive
         )
     }
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
         controller.player = context.coordinator.player
+        controller.view.addSubview(context.coordinator.windowObserver)
         controller.view.backgroundColor = .clear
         controller.showsPlaybackControls = true
         // User interaction stays enabled so users can tap to play/pause, seek, etc. Carousel swipes
@@ -78,7 +82,9 @@ struct VideoPlayerUIView: UIViewControllerRepresentable {
         return controller
     }
 
-    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) { }
+    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
+        context.coordinator.windowObserver.isPaywallPageActive = isPaywallPageActive
+    }
 
     static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: Coordinator) {
         // Deterministically tear the player down before the controller deallocates.
@@ -87,23 +93,27 @@ struct VideoPlayerUIView: UIViewControllerRepresentable {
         coordinator.tearDown()
     }
 
-    class Coordinator {
+    // The loop observer is always delivered on the main queue, and this coordinator is only
+    // created and torn down by UIKit on the main actor. `NotificationCenter` nevertheless marks
+    // its observer block as `@Sendable`, so the compiler cannot infer this queue confinement.
+    class Coordinator: @unchecked Sendable {
 
         let player: AVPlayer
 
-        private var previousCategory: AVAudioSession.Category?
-        private var previousMode: AVAudioSession.Mode?
-        private var previousOptions: AVAudioSession.CategoryOptions?
+        private let audioSessionHandler: VideoAudioSessionHandler
 
-        private let autoplayHandler: VideoAutoplayHandler
+        let autoplayHandler: VideoAutoplayHandler
+        let windowObserver: VideoPlaybackWindowObserver
         private var loopObserver: NSObjectProtocol?
         private var isTornDown = false
 
+        @MainActor
         init(
             videoURL: URL,
             shouldAutoPlay: Bool,
             loopVideo: Bool,
-            muteAudio: Bool
+            muteAudio: Bool,
+            isPlaybackEnabled: Bool = true
         ) {
             let playerItem = AVPlayerItem(url: videoURL)
             let avPlayer = AVPlayer(playerItem: playerItem)
@@ -119,24 +129,16 @@ struct VideoPlayerUIView: UIViewControllerRepresentable {
             #endif
 
             self.player = avPlayer
-
-            let audioSession = AVAudioSession.sharedInstance()
-            self.previousCategory = audioSession.category
-            self.previousMode = audioSession.mode
-            self.previousOptions = audioSession.categoryOptions
-            do {
-                try audioSession.setCategory(
-                    .ambient,
-                    mode: .default,
-                    options: [.mixWithOthers]
-                )
-            } catch {
-                Logger.warning(Strings.video_failed_to_set_audio_session_category(error))
-            }
+            self.audioSessionHandler = VideoAudioSessionHandler()
 
             self.autoplayHandler = VideoAutoplayHandler(
                 playbackController: avPlayer,
-                lifecycleObserver: SystemAppLifecycleObserver()
+                lifecycleObserver: SystemAppLifecycleObserver(),
+                isPlaybackEnabled: false
+            )
+            self.windowObserver = VideoPlaybackWindowObserver(
+                autoplayHandler: self.autoplayHandler,
+                isPaywallPageActive: isPlaybackEnabled
             )
 
             if loopVideo {
@@ -160,44 +162,33 @@ struct VideoPlayerUIView: UIViewControllerRepresentable {
                     // don't resurrect playback for a player that's being dismantled.
                     guard let self = self, !self.isTornDown else { return }
                     self.player.seek(to: .zero)
-                    self.player.play()
+                    if self.autoplayHandler.isPlaybackEnabled {
+                        self.autoplayHandler.play()
+                    }
                 }
             }
 
             if shouldAutoPlay {
-                avPlayer.play()
+                autoplayHandler.play()
             }
         }
 
+        @MainActor
         func tearDown() {
             isTornDown = true
+            windowObserver.invalidate()
             autoplayHandler.invalidate()
             player.pause()
             if let loopObserver = self.loopObserver {
                 NotificationCenter.default.removeObserver(loopObserver)
                 self.loopObserver = nil
             }
+            audioSessionHandler.release()
         }
 
         deinit {
             if let loopObserver = self.loopObserver {
                 NotificationCenter.default.removeObserver(loopObserver)
-            }
-
-            guard let category = previousCategory,
-                  let mode = previousMode,
-                  let options = previousOptions else {
-                return
-            }
-
-            do {
-                try AVAudioSession.sharedInstance().setCategory(
-                    category,
-                    mode: mode,
-                    options: options
-                )
-            } catch {
-                Logger.warning(Strings.video_failed_to_set_audio_session_category(error))
             }
         }
 

@@ -139,11 +139,9 @@ extension View {
         purchaseFailure: PurchaseFailureHandler? = nil,
         restoreFailure: PurchaseFailureHandler? = nil
     ) -> some View {
-        let purchaseHandler = PurchaseHandler.default(performPurchase: myAppPurchaseLogic?.performPurchase,
-                                                      performRestore: myAppPurchaseLogic?.performRestore)
+        let purchaseHandler = PurchaseHandler.default(myAppPurchaseLogic: myAppPurchaseLogic)
         return self.originalTemplatePaywallFooter(
             offering: nil,
-            customerInfo: nil,
             condensed: condensed,
             fonts: fonts,
             introEligibility: nil,
@@ -190,7 +188,6 @@ extension View {
         let purchaseHandler = PurchaseHandler.default()
         return self.originalTemplatePaywallFooter(
             offering: offering,
-            customerInfo: nil,
             condensed: condensed,
             fonts: fonts,
             introEligibility: nil,
@@ -279,11 +276,9 @@ extension View {
         purchaseFailure: PurchaseFailureHandler? = nil,
         restoreFailure: PurchaseFailureHandler? = nil
     ) -> some View {
-        let purchaseHandler = PurchaseHandler.default(performPurchase: myAppPurchaseLogic?.performPurchase,
-                                                      performRestore: myAppPurchaseLogic?.performRestore)
+        let purchaseHandler = PurchaseHandler.default(myAppPurchaseLogic: myAppPurchaseLogic)
         return self.originalTemplatePaywallFooter(
             offering: offering,
-            customerInfo: nil,
             condensed: condensed,
             fonts: fonts,
             introEligibility: nil,
@@ -301,7 +296,6 @@ extension View {
     @available(macOS, unavailable, message: "Legacy paywalls are unavailable in macOS")
     func originalTemplatePaywallFooter(
         offering: Offering?,
-        customerInfo: CustomerInfo?,
         condensed: Bool = false,
         fonts: PaywallFontProvider = DefaultPaywallFontProvider(),
         introEligibility: TrialOrIntroEligibilityChecker? = nil,
@@ -319,7 +313,6 @@ extension View {
                 PresentingPaywallFooterModifier(
                     configuration: .init(
                         content: .optionalOffering(offering),
-                        customerInfo: customerInfo,
                         mode: condensed ? .condensedFooter : .footer,
                         fonts: fonts,
                         displayCloseButton: false,

@@ -13,7 +13,7 @@
 
 import Foundation
 
-/// This extension holds the biolerplate logic to convert methods with completion blocks into async / await syntax.
+/// This extension holds the boilerplate logic to convert methods with completion blocks into async / await syntax.
 extension Purchases {
 
     // Note: We're using UnsafeContinuation instead of Checked because
@@ -26,23 +26,6 @@ extension Purchases {
         return await withUnsafeContinuation { continuation in
             getStorefront { storefrontCountryCode in
                 continuation.resume(returning: storefrontCountryCode)
-            }
-        }
-    }
-
-    func logInAsync(_ appUserID: String) async throws -> (customerInfo: CustomerInfo, created: Bool) {
-        return try await withUnsafeThrowingContinuation { continuation in
-            logIn(appUserID) { customerInfo, created, error in
-                continuation.resume(with: Result(customerInfo, error)
-                                        .map { ($0, created) })
-            }
-        }
-    }
-
-    func logOutAsync() async throws -> CustomerInfo {
-        return try await withUnsafeThrowingContinuation { continuation in
-            logOut { customerInfo, error in
-                continuation.resume(with: Result(customerInfo, error))
             }
         }
     }
@@ -154,7 +137,7 @@ extension Purchases {
                     } catch {
                         Logger.error(
                             Strings.eligibility.check_eligibility_failed(
-                                productIdentifier: product.productIdentifier,
+                                productIdentifier: product.id,
                                 error: error
                             )
                         )
@@ -194,24 +177,6 @@ extension Purchases {
     }
 
     #endif
-
-    func checkTrialOrIntroductoryDiscountEligibilityAsync(_ product: StoreProduct) async
-    -> IntroEligibilityStatus {
-        return await withUnsafeContinuation { continuation in
-            checkTrialOrIntroDiscountEligibility(product: product) { status in
-                continuation.resume(returning: status)
-            }
-        }
-    }
-
-    func checkTrialOrIntroductoryDiscountEligibilityAsync(_ productIdentifiers: [String]) async
-    -> [String: IntroEligibility] {
-        return await withUnsafeContinuation { continuation in
-            checkTrialOrIntroDiscountEligibility(productIdentifiers: productIdentifiers) { result in
-                continuation.resume(returning: result)
-            }
-        }
-    }
 
 #if os(iOS) || os(macOS) || VISION_OS
 

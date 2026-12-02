@@ -15,6 +15,18 @@
 
 import Foundation
 
+extension Swift.Error {
+
+    /// Foundation does not bridge URL loading errors consistently across Apple platforms: the same
+    /// URLSession timeout may arrive as `URLError` on iOS but remain `NSError` on macOS. Normalize to
+    /// `NSError` so callers classify the underlying URL error domain and code consistently.
+    var isURLRequestTimeout: Bool {
+        let error = self as NSError
+        return error.domain == NSURLErrorDomain && error.code == NSURLErrorTimedOut
+    }
+
+}
+
 /// Represents an error created by `HTTPClient`.
 enum NetworkError: Swift.Error, Equatable {
 
@@ -60,7 +72,7 @@ extension NetworkError {
     }
 
     static func unableToCreateRequest(
-        _ path: HTTPRequestPath,
+        _ path: HTTPRequest.Path,
         file: String = #fileID, function: String = #function, line: UInt = #line
     ) -> Self {
         return .unableToCreateRequest(path: path.relativePath, .init(file: file, function: function, line: line))
@@ -81,7 +93,7 @@ extension NetworkError {
     }
 
     static func signatureVerificationFailed(
-        path: HTTPRequestPath,
+        path: HTTPRequest.Path,
         code: HTTPStatusCode,
         file: String = #fileID, function: String = #function, line: UInt = #line
     ) -> Self {

@@ -19,29 +19,81 @@ import SwiftUI
 typealias PresentedStackPartial = PaywallComponent.PartialStackComponent
 
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
-class StackComponentViewModel {
+struct BadgeContents {
+
+    let badge: PaywallComponent.Badge
+
+    /// One per component in `badge.stack`.
+    let viewModels: [PaywallComponentViewModel]
+
+}
+
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+class StackComponentViewModel: OfferEligibilityVisibilityDependency {
 
     let component: PaywallComponent.StackComponent
     let uiConfigProvider: UIConfigProvider
     private let presentedOverrides: PresentedOverrides<PresentedStackPartial>?
+    let dependsOnOfferEligibility: Bool
 
     let viewModels: [PaywallComponentViewModel]
-    let badgeViewModels: [PaywallComponentViewModel]
 
-    /// Whether the first child is a full-width image or video.
-    /// Used by ZStack rendering to push non-hero children below the safe area.
-    var firstChildIsFullWidthMedia: Bool {
-        guard case .zlayer = component.dimension else { return false }
-        guard let first = component.components.first(where: {
-            if case .fallbackHeader = $0 { return false }
+    let badgeViewModels: [BadgeContents]
+
+    /// Only undecorated, unconditional wrappers can disappear with their promoted buttons.
+    /// An authored empty stack, decoration, or an uncertain override keeps its existing layout.
+    var nativeButtonContainerIdentifiers: Set<ObjectIdentifier>? {
+        guard !self.viewModels.isEmpty,
+              self.component.background == nil, self.component.backgroundColor == nil,
+              self.component.border == nil, self.component.shadow == nil, self.component.badge == nil,
+              self.component.overrides == nil else { return nil }
+        var identifiers: Set<ObjectIdentifier> = []
+        for item in self.viewModels {
+            switch item {
+            case .button(let button): identifiers.insert(ObjectIdentifier(button))
+            case .stack(let stack):
+                guard let nested = stack.nativeButtonContainerIdentifiers else { return nil }
+                identifiers.formUnion(nested)
+            default: return nil
+            }
+        }
+        return identifiers
+    }
+
+    /// Whether this stack's first child leads to the paywall's hero media, which bleeds into the top safe area.
+    /// The remaining children are then overlays that ZStack rendering pushes below the safe area.
+    func firstChildLeadsToHero(_ heroIdentifier: ObjectIdentifier?) -> Bool {
+        guard let heroIdentifier else { return false }
+        return self.viewModels.first?.firstNativeMediaIdentifier == heroIdentifier
+    }
+
+    /// Whether this stack renders anything a screen reader can announce, at any depth.
+    /// Anything uncertain counts as `true`, so a derived label never overrides wording that works.
+    var containsAnnounceableContent: Bool {
+        guard self.component.visible ?? true else {
+            return false
+        }
+
+        return self.viewModels.contains(where: Self.announces)
+            || self.badgeViewModels.contains { $0.viewModels.contains(where: Self.announces) }
+    }
+
+    private static func announces(_ viewModel: PaywallComponentViewModel) -> Bool {
+        switch viewModel {
+        case .text(let text):
+            return text.announcesText
+        case .stack(let stack):
+            return stack.containsAnnounceableContent
+        case .stickyFooter(let footer):
+            return footer.stackViewModel.containsAnnounceableContent
+
+        // Composites that own text of their own, or a subtree we do not walk.
+        case .root, .button, .package, .purchaseButton, .timeline, .tabs, .tabControl,
+             .tabControlButton, .tabControlToggle, .carousel, .countdown:
             return true
-        }) else { return false }
-        switch first {
-        case .image(let image):
-            return image.size.width == .fill
-        case .video(let video):
-            return video.size.width == .fill
-        default:
+
+        // Purely visual.
+        case .icon, .image, .video, .webView:
             return false
         }
     }
@@ -51,7 +103,7 @@ class StackComponentViewModel {
     init(
         component: PaywallComponent.StackComponent,
         viewModels: [PaywallComponentViewModel],
-        badgeViewModels: [PaywallComponentViewModel],
+        badgeViewModels: [BadgeContents],
         uiConfigProvider: UIConfigProvider,
         discardRules: Bool = false
     ) {
@@ -60,7 +112,9 @@ class StackComponentViewModel {
         self.uiConfigProvider = uiConfigProvider
         self.badgeViewModels = badgeViewModels
         self.discardRules = discardRules
-        self.presentedOverrides = self.component.overrides?.toPresentedOverrides(discardRules: discardRules)
+        let presentedOverrides = component.overrides?.toPresentedOverrides(discardRules: discardRules)
+        self.presentedOverrides = presentedOverrides
+        self.dependsOnOfferEligibility = presentedOverrides?.contains(where: \.dependsOnOfferEligibility) ?? false
     }
 
     func copy(withViewModels newViewModels: [PaywallComponentViewModel]) -> StackComponentViewModel {
@@ -83,13 +137,15 @@ class StackComponentViewModel {
         customVariables: [String: CustomVariableValue],
         stateValues: [String: PaywallComponent.ConditionValue] = [:],
         stateDefaults: [String: PaywallComponent.ConditionValue] = [:],
+        windowSize: CGSize? = nil,
         colorScheme: ColorScheme
     ) -> StackComponentStyle {
         let conditionContext = self.uiConfigProvider.conditionContext(
             selectedPackageId: selectedPackageId,
             customVariables: customVariables,
             stateValues: stateValues,
-            stateDefaults: stateDefaults
+            stateDefaults: stateDefaults,
+            windowSize: windowSize
         )
 
         let partial = PresentedStackPartial.buildPartial(
@@ -101,9 +157,13 @@ class StackComponentViewModel {
             with: self.presentedOverrides
         )
 
+        let presentedBadge = partial?.badge ?? self.component.badge
+        let presentedBadgeViewModels = presentedBadge
+            .flatMap { badge in self.badgeViewModels.first { $0.badge === badge }?.viewModels } ?? []
+
         return StackComponentStyle(
             uiConfigProvider: self.uiConfigProvider,
-            badgeViewModels: self.badgeViewModels,
+            badgeViewModels: presentedBadgeViewModels,
             visible: partial?.visible ?? self.component.visible ?? true,
             dimension: partial?.dimension ?? self.component.dimension,
             size: partial?.size ?? self.component.size,
@@ -115,7 +175,7 @@ class StackComponentViewModel {
             shape: partial?.shape ?? self.component.shape,
             border: partial?.border ?? self.component.border,
             shadow: partial?.shadow ?? self.component.shadow,
-            badge: partial?.badge ?? self.component.badge,
+            badge: presentedBadge,
             overflow: partial?.overflow ?? self.component.overflow,
             colorScheme: colorScheme
         )
@@ -132,6 +192,7 @@ class StackComponentViewModel {
         customVariables: [String: CustomVariableValue],
         stateValues: [String: PaywallComponent.ConditionValue] = [:],
         stateDefaults: [String: PaywallComponent.ConditionValue] = [:],
+        windowSize: CGSize? = nil,
         colorScheme: ColorScheme,
         @ViewBuilder apply: @escaping (StackComponentStyle) -> some View
     ) -> some View {
@@ -144,9 +205,28 @@ class StackComponentViewModel {
             customVariables: customVariables,
             stateValues: stateValues,
             stateDefaults: stateDefaults,
+            windowSize: windowSize,
             colorScheme: colorScheme
         )
         apply(style)
+    }
+
+    func visible(
+        state: ComponentViewState,
+        condition: ScreenCondition,
+        isEligibleForIntroOffer: Bool,
+        isEligibleForPromoOffer: Bool,
+        conditionContext: ConditionContext
+    ) -> Bool {
+        let partial = PresentedStackPartial.buildPartial(
+            state: state,
+            condition: condition,
+            isEligibleForIntroOffer: isEligibleForIntroOffer,
+            isEligibleForPromoOffer: isEligibleForPromoOffer,
+            conditionContext: conditionContext,
+            with: self.presentedOverrides
+        )
+        return partial?.visible ?? self.component.visible ?? true
     }
 
 }
@@ -170,6 +250,7 @@ extension PresentedStackPartial: PresentedPartial {
         let shape = other?.shape ?? base?.shape
         let border = other?.border ?? base?.border
         let shadow = other?.shadow ?? base?.shadow
+        let overflow = other?.overflow ?? base?.overflow
         let badge = other?.badge ?? base?.badge
 
         return .init(
@@ -185,6 +266,7 @@ extension PresentedStackPartial: PresentedPartial {
             shape: shape,
             border: border,
             shadow: shadow,
+            overflow: overflow,
             badge: badge
         )
     }

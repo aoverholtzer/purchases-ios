@@ -12,6 +12,8 @@
 // Created by Andrés Boedo on 7/16/21.
 //
 
+// swiftlint:disable file_length
+
 import Foundation
 import StoreKit
 
@@ -22,6 +24,46 @@ public typealias SK1Product = SKProduct
 @available(iOS 15.0, tvOS 15.0, watchOS 8.0, macOS 12.0, *)
 public typealias SK2Product = StoreKit.Product
 
+/// Protocol describing an object with StoreKit.Product's purchase() functions. Helpful
+/// for writing test mocks.
+///
+/// Matches the product.purchase functions in StoreKit 2.
+@available(iOS 15.0, tvOS 15.0, watchOS 8.0, macOS 12.0, *)
+internal protocol PurchasableSK2Product: Sendable {
+
+    #if !os(visionOS) && compiler(>=5.5.0) // Can't use @unavailable since the protocol isn't @objc
+    @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+    @MainActor func purchase(options: Set<Product.PurchaseOption>) async throws -> StoreKit.Product.PurchaseResult
+    #endif
+
+    #if canImport(UIKit) && compiler(>=5.9.0) && !os(watchOS)
+    // product.purchase(confirmIn:options:) was introduced in iOS 17.0/Swift 5.9.0
+    @available(iOS 17.0, tvOS 17.0, visionOS 1.0, *)
+    @available(macOS, unavailable)
+    @available(watchOS, unavailable)
+    @MainActor func purchase(
+        confirmIn scene: some UIScene,
+        options: Set<StoreKit.Product.PurchaseOption>
+    ) async throws -> StoreKit.Product.PurchaseResult
+    #endif
+
+    #if canImport(AppKit) && compiler(>=6.0.2) && os(macOS)
+    // product.purchase(confirmIn:options:) was introduced in macOS 15.2/Swift 6.0.2
+    @available(macOS 15.2, *)
+    @available(iOS, unavailable)
+    @available(tvOS, unavailable)
+    @available(macCatalyst, unavailable)
+    @available(visionOS, unavailable)
+    @available(watchOS, unavailable)
+    func purchase(
+        confirmIn window: NSWindow,
+        options: Set<StoreKit.Product.PurchaseOption>
+    ) async throws -> StoreKit.Product.PurchaseResult
+    #endif
+}
+
+@available(iOS 15.0, tvOS 15.0, watchOS 8.0, macOS 12.0, *)
+extension SK2Product: PurchasableSK2Product {}
 #if compiler(>=6.3.2)
 @available(iOS 26.4, macOS 26.4, tvOS 26.4, watchOS 26.4, visionOS 26.4, *)
 internal typealias SK2BillingPlanType = StoreKit.Product.SubscriptionInfo.BillingPlanType
@@ -41,7 +83,7 @@ internal typealias SK2BillingPlanType = StoreKit.Product.SubscriptionInfo.Billin
         super.init()
 
         if self.localizedTitle.isEmpty {
-            Logger.warn(Strings.offering.product_details_empty_title(productIdentifier: self.productIdentifier))
+            Logger.warn(Strings.offering.product_details_empty_title(productIdentifier: self.id))
         }
     }
 
@@ -87,8 +129,20 @@ internal typealias SK2BillingPlanType = StoreKit.Product.SubscriptionInfo.Billin
         }
     }
 
-    @objc public var localizedPriceString: String { self.product.localizedPriceString}
+    @objc public var localizedPriceString: String {
+        if #available(iOS 26.4, tvOS 26.4, watchOS 26.4, macOS 26.4, visionOS 26.4, *),
+           let installmentsInfo {
+            // This product represents a billing plan, so use the billing plan's
+            // total commitment price
+            return installmentsInfo.commitmentTotalDisplayPrice
+        } else {
+            return self.product.localizedPriceString
+        }
+    }
 
+    // Identifies the underlying store product; billing-plan variants share this value.
+    // Use `id` for caches or lookups whose values can differ between billing plans.
+    // Use `productIdentifier` when an API expects the underlying store product identifier.
     @objc public var productIdentifier: String { self.product.productIdentifier }
 
     @available(iOS 14.0, macOS 11.0, tvOS 14.0, watchOS 7.0, *)
@@ -107,7 +161,14 @@ internal typealias SK2BillingPlanType = StoreKit.Product.SubscriptionInfo.Billin
     @available(iOS 26.4, tvOS 26.4, watchOS 26.4, macOS 26.4, visionOS 26.4, *)
     @objc public var installmentsInfo: InstallmentsInfo? { self.product.installmentsInfo }
 
-    @objc internal var id: String { return product.id }
+    /// A unique identifier for this product, including its billing plan.
+    /// Use this for caches or lookups whose values can differ between billing plans.
+    /// For example, "annual" and "annual:monthly" share a `productIdentifier` but have distinct `id` values.
+    ///
+    /// If the product has a billing plan associated with it, this will be "{productIdentifier}:{billingPlanType}",
+    /// except for the up-front billing plan, which uses "{productIdentifier}".
+    /// Otherwise, it will be "{productIdentifier}".
+    @_spi(Internal) public var id: String { return product.id }
 
     // switflint:enable missing_docs
 }
@@ -153,6 +214,9 @@ internal protocol StoreProductType: Sendable {
     /// The price of this product using ``StoreProduct/priceFormatter``.
     var localizedPriceString: String { get }
 
+    // Identifies the underlying store product; billing-plan variants share this value.
+    // Use `id` for caches or lookups whose values can differ between billing plans.
+    // Use `productIdentifier` when an API expects the underlying store product identifier.
     /// The string that identifies the product to the Apple App Store.
     var productIdentifier: String { get }
 
@@ -215,8 +279,13 @@ internal protocol StoreProductType: Sendable {
     @available(iOS 26.4, tvOS 26.4, watchOS 26.4, macOS 26.4, visionOS 26.4, *)
     var installmentsInfo: InstallmentsInfo? { get }
 
-    /// If the product has a billing plan associated with it, this will be "{productIdentifier}:{billingPlanType}".
-    /// Otherwise, it will be "{productIdentifier}"
+    /// A unique identifier for this product, including its billing plan.
+    /// Use this for caches or lookups whose values can differ between billing plans.
+    /// For example, "annual" and "annual:monthly" share a `productIdentifier` but have distinct `id` values.
+    ///
+    /// If the product has a billing plan associated with it, this will be "{productIdentifier}:{billingPlanType}",
+    /// except for the up-front billing plan, which uses "{productIdentifier}".
+    /// Otherwise, it will be "{productIdentifier}".
     var id: String { get }
 }
 

@@ -21,18 +21,29 @@ struct DiagnosticsEvent: Codable, Equatable {
     let name: EventName
     let properties: Properties
     let timestamp: Date
-    let appSessionId: UUID
+    /// Encoded under the `app_session_id` key for backend compatibility, but its value is
+    /// `DiagnosticsTracker.diagnosticsSessionID`, which is unrelated to `SystemInfo.appSessionID`.
+    let diagnosticsSessionId: UUID
 
     init(id: UUID = UUID(),
          name: EventName,
          properties: Properties,
          timestamp: Date,
-         appSessionId: UUID) {
+         diagnosticsSessionId: UUID) {
         self.id = id
         self.name = name
         self.properties = properties
         self.timestamp = timestamp
-        self.appSessionId = appSessionId
+        self.diagnosticsSessionId = diagnosticsSessionId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case version
+        case name
+        case properties
+        case timestamp
+        case diagnosticsSessionId = "appSessionId"
     }
 
     enum EventName: String, Codable, Equatable {
@@ -72,6 +83,10 @@ struct DiagnosticsEvent: Codable, Equatable {
         case pending = "PENDING"
     }
 
+    enum PurchaseRetryReason: String, Codable, Equatable {
+        case presentationContextFallback = "PRESENTATION_CONTEXT_FALLBACK"
+    }
+
     enum OfflineEntitlementsModeErrorReason: String, Codable, Equatable {
         case oneTimePurchaseFound = "ONE_TIME_PURCHASE_FOUND"
         case noEntitlementMappingAvailable = "NO_ENTITLEMENT_MAPPING_AVAILABLE"
@@ -80,6 +95,8 @@ struct DiagnosticsEvent: Codable, Equatable {
 
     struct Properties: Codable, Equatable {
         let verificationResult: String?
+        let verificationFailureReason: String?
+        let verificationDeviceClockOffsetMinutes: Int?
         let endpointName: String?
         let host: String?
         let responseTimeMillis: Int?
@@ -105,6 +122,7 @@ struct DiagnosticsEvent: Codable, Equatable {
         let fetchPolicy: String?
         let hadUnsyncedPurchasesBefore: Bool?
         let isRetry: Bool?
+        let purchaseRetryReason: PurchaseRetryReason?
         let eligibilityUnknownCount: Int?
         let eligibilityIneligibleCount: Int?
         let eligibilityEligibleCount: Int?
@@ -112,14 +130,16 @@ struct DiagnosticsEvent: Codable, Equatable {
         let transactionId: UInt64?
         let environment: String?
         let storefront: String?
-        let purchaseDate: Int?
-        let expirationDate: Int?
+        let purchaseDate: Int64?
+        let expirationDate: Int64?
         let price: Float?
         let currency: String?
         let reason: String?
         let connectionErrorReason: ConnectionErrorReason?
 
         init(verificationResult: String? = nil,
+             verificationFailureReason: String? = nil,
+             verificationDeviceClockOffsetMinutes: Int? = nil,
              endpointName: String? = nil,
              host: String? = nil,
              responseTime: TimeInterval? = nil,
@@ -145,6 +165,7 @@ struct DiagnosticsEvent: Codable, Equatable {
              cacheFetchPolicy: CacheFetchPolicy? = nil,
              hadUnsyncedPurchasesBefore: Bool? = nil,
              isRetry: Bool? = nil,
+             purchaseRetryReason: PurchaseRetryReason? = nil,
              eligibilityUnknownCount: Int? = nil,
              eligibilityIneligibleCount: Int? = nil,
              eligibilityEligibleCount: Int? = nil,
@@ -159,6 +180,8 @@ struct DiagnosticsEvent: Codable, Equatable {
              reason: String? = nil,
              connectionErrorReason: ConnectionErrorReason? = nil) {
             self.verificationResult = verificationResult
+            self.verificationFailureReason = verificationFailureReason
+            self.verificationDeviceClockOffsetMinutes = verificationDeviceClockOffsetMinutes
             self.endpointName = endpointName
             self.host = host
             self.responseTimeMillis = responseTime.map { Int($0 * 1000) }
@@ -184,6 +207,7 @@ struct DiagnosticsEvent: Codable, Equatable {
             self.fetchPolicy = cacheFetchPolicy.map { $0.diagnosticsName }
             self.hadUnsyncedPurchasesBefore = hadUnsyncedPurchasesBefore
             self.isRetry = isRetry
+            self.purchaseRetryReason = purchaseRetryReason
             self.eligibilityUnknownCount = eligibilityUnknownCount
             self.eligibilityIneligibleCount = eligibilityIneligibleCount
             self.eligibilityEligibleCount = eligibilityEligibleCount
@@ -191,8 +215,8 @@ struct DiagnosticsEvent: Codable, Equatable {
             self.transactionId = transactionId
             self.environment = environment
             self.storefront = storefront
-            self.purchaseDate = purchaseDate.map { Int($0.timeIntervalSince1970 * 1000) }
-            self.expirationDate = expirationDate.map { Int($0.timeIntervalSince1970 * 1000) }
+            self.purchaseDate = purchaseDate.map { Int64($0.timeIntervalSince1970 * 1000) }
+            self.expirationDate = expirationDate.map { Int64($0.timeIntervalSince1970 * 1000) }
             self.price = price
             self.currency = currency
             self.reason = reason

@@ -65,8 +65,8 @@ import Foundation
     /// `false` when loaded from memory cache or fetched from the network.
     internal let loadedFromDiskCache: Bool
 
-    private let currentOfferingID: String?
-    private let placements: Placements?
+    internal let currentOfferingID: String?
+    internal let placements: Placements?
     private let targeting: Targeting?
 
     init(
@@ -163,7 +163,7 @@ private extension Offering {
                 placementIdentifier: placementIdentifier ?? oldContext.placementIdentifier,
                 targetingContext: targeting.flatMap { .init(revision: $0.revision,
                                                             ruleId: $0.ruleId) } ?? oldContext.targetingContext
-            )
+            ).withCheckpointIdentifier(oldContext.checkpointIdentifier, traceID: oldContext.traceID)
 
             return Package(identifier: pkg.identifier,
                            packageType: pkg.packageType,
@@ -179,7 +179,6 @@ private extension Offering {
                         paywall: self.paywall,
                         paywallComponents: self.internalPaywallComponents,
                         hasPaywallComponents: self.hasPaywallComponents,
-                        draftPaywallComponents: self.draftPaywallComponents,
                         availablePackages: updatedPackages,
                         webCheckoutUrl: self.webCheckoutUrl
         )
@@ -220,7 +219,8 @@ extension Offerings {
         var response: OfferingsResponse
         var originalSource: Offerings.OriginalSource
 
-        init(response: OfferingsResponse, httpResponseOriginalSource: HTTPResponseOriginalSource) {
+        init(response: OfferingsResponse,
+             httpResponseOriginalSource: HTTPResponseOriginalSource) {
             self.response = response
             self.originalSource = Offerings.OriginalSource(httpResponseOriginalSource: httpResponseOriginalSource)
         }

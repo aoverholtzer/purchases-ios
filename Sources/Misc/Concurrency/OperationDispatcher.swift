@@ -14,7 +14,7 @@
 
 import Foundation
 
-/// Represents a delay for asynchonous operations.
+/// Represents a delay for asynchronous operations.
 ///
 /// These delays prevent DDOS if a notification leads to many users opening an app at the same time,
 /// by spreading asynchronous operations over time.
@@ -65,9 +65,11 @@ class OperationDispatcher {
         }
     }
 
+    @discardableResult
     func dispatchOnWorkerThread(jitterableDelay delay: JitterableDelay = .none,
-                                block: @escaping @Sendable () async -> Void) {
-        Task.detached(priority: .background) {
+                                priority: TaskPriority = .background,
+                                block: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
+        Task.detached(priority: priority) {
             if delay.hasDelay {
                 try? await Task.sleep(nanoseconds: DispatchTimeInterval(delay.random()).nanoseconds)
             }

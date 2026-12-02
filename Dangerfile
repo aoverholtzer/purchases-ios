@@ -1,10 +1,25 @@
 danger.import_dangerfile(github: 'RevenueCat/Dangerfile')
 
+# Danger lists every changed file in the repository, so the rules below keep only this SDK's.
+def sdk_files(files)
+  files.select { |file| file.start_with?(sdk_folder_prefix) }
+end
+
 require 'pathname'
 require 'set'
 
 EXCLUDED_SWIFT_PATH_PREFIXES = [
-  'Tests/APITesters/'
+  'Tests/APITesters/',
+  'Tests/PerformanceTests/',
+  # Installation fixtures use their own Xcode projects.
+  'Tests/InstallationTests/',
+  # Tuist-only: these targets exist solely in Projects/PaywallFixtures/Project.swift and are
+  # deliberately absent from RevenueCat.xcodeproj.
+  'Tests/TestingApps/PaywallFixtures/',
+  'Tests/TestingApps/PaywallFixturesUITests/',
+  # SPM / Tuist-only: Release-stripped integration tests are not in RevenueCat.xcodeproj.
+  'Tests/PurchasesUIServiceIntegrationTests/',
+  'Tests/TestingApps/PaywallsTester/'
 ].freeze
 
 COMMENT_MARKER = "<!-- purchases-ios-danger -->"
@@ -13,7 +28,7 @@ PROD_LINES_LIMIT = 300
 SKIP_SIZE_LABEL = "skip-pr-lines-changed-check"
 
 def normalize_path(path)
-  Pathname(path).cleanpath.to_s.sub(%r{\A\./}, '')
+  Pathname(path).cleanpath.to_s.sub(%r{\A\./}, '').delete_prefix(sdk_folder_prefix)
 end
 
 def relevant_swift_file?(path)
@@ -32,8 +47,7 @@ def production_swift_file?(path)
   return false unless path.end_with?('.swift')
   return false if path.start_with?('Sources/Generated/')
 
-  path.start_with?('Sources/') || path.start_with?('RevenueCatUI/') ||
-    path.start_with?('RulesEngineInternal/')
+  path.start_with?('Sources/') || path.start_with?('RevenueCatUI/')
 end
 
 def project_swift_file_paths(project_file)
@@ -68,11 +82,11 @@ def xcodeproj_messages
   project_swift_files = project_swift_file_paths(project_file)
   return [failures, warnings] if project_swift_files.nil?
 
-  added_swift_files = git.added_files
+  added_swift_files = sdk_files(git.added_files)
     .select { |file| relevant_swift_file?(file) }
     .map { |file| normalize_path(file) }
 
-  deleted_swift_files = git.deleted_files
+  deleted_swift_files = sdk_files(git.deleted_files)
     .select { |file| relevant_swift_file?(file) }
     .map { |file| normalize_path(file) }
 
@@ -98,10 +112,10 @@ def xcodeproj_messages
 end
 
 def public_enum_messages
-  swift_files = (git.added_files + git.modified_files)
-    .select { |file| file.start_with?('Sources/') || file.start_with?('RevenueCatUI/') }
+  swift_files = sdk_files(git.added_files + git.modified_files)
+    .select { |file| normalize_path(file).start_with?('Sources/', 'RevenueCatUI/') }
     .select { |file| file.end_with?('.swift') }
-    .select { |file| File.exist?(file) }
+    .select { |file| File.exist?(normalize_path(file)) }
 
   public_enum_pattern = /^\+\s*public\s+enum\s+/
   spi_public_enum_pattern = /@_spi\([^)]*\)\s*public\s+enum/
@@ -134,10 +148,19 @@ end
 # across real .swift files, excluding tests, example apps, and generated output.
 # Authors who legitimately need a large PR can add the bypass label.
 def pr_size_messages
-  prod_files = (git.modified_files + git.added_files).uniq.select { |f| production_swift_file?(f) }
+  prod_files = sdk_files(git.modified_files + git.added_files).uniq.select { |f| production_swift_file?(f) }
 
   total_changed = prod_files.sum do |f|
-    info = git.info_for_file(f)
+    # `git.info_for_file` raises for renamed files: the new path is listed in
+    # `added_files`/`modified_files`, but git keys the diff stats under the
+    # `{old => new}` rename entry, so the internal `stats[:insertions]` lookup
+    # hits nil. Treat any file whose churn we can't resolve as zero.
+    info =
+      begin
+        git.info_for_file(f)
+      rescue StandardError
+        nil
+      end
     info ? info[:insertions] + info[:deletions] : 0
   end
 
@@ -156,7 +179,7 @@ end
 all_failures = []
 all_warnings = []
 
-submodules = `git submodule status`.strip
+submodules = `git submodule status -- .`.strip
 unless submodules.empty?
   all_failures << "This repository should not contain any submodules. When using Swift Package Manager, developers will get a resolution error because SPM cannot access private submodules."
 end

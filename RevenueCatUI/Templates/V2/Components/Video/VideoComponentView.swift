@@ -35,6 +35,15 @@ struct VideoComponentView: View {
     @Environment(\.screenCondition)
     private var screenCondition
 
+    @Environment(\.paywallWindowSize)
+    private var paywallWindowSize
+
+    @Environment(\.paywallStateValues)
+    private var paywallStateValues
+
+    @Environment(\.paywallStateDefaults)
+    private var paywallStateDefaults
+
     @Environment(\.colorScheme)
     private var colorScheme
 
@@ -81,10 +90,15 @@ struct VideoComponentView: View {
                 ),
                 selectedPackageId: self.selectedPackageId,
                 customVariables: self.customVariables,
+                stateValues: self.paywallStateValues,
+                stateDefaults: self.paywallStateDefaults,
+                windowSize: self.paywallWindowSize,
                 colorScheme: colorScheme
             ) { style in
                 if style.visible {
                     let viewData = style.viewData(forDarkMode: colorScheme == .dark)
+                    let contentShape = style.shape?.toInsettableShape(size: size)
+                        ?? AnyInsettableShape(Rectangle())
 
                     ZStack {
                         // Determine if video player will render
@@ -99,11 +113,14 @@ struct VideoComponentView: View {
                             localizationProvider: viewModel.localizationProvider,
                             uiConfigProvider: viewModel.uiConfigProvider,
                             component: .init(
-                                source: thumbnailSource,
+                                source: Self.thumbnailSource(thumbnailSource, sizedLike: style),
                                 fitMode: style.contentMode == .fill ? .fill : .fit
                             )
                         ) {
                             ImageComponentView(viewModel: imageViewModel)
+                                // Keeps the video's shape even if the image fails to load, whose
+                                // placeholder would otherwise take all the height it's offered.
+                                .aspectRatio(self.aspectRatio(style: style), contentMode: .fit)
                         }
 
                         // Only create VideoPlayerView when on active carousel page (or not in carousel)
@@ -127,51 +144,18 @@ struct VideoComponentView: View {
                                 size: size,
                                 with: style
                             )
-                            .transition(.opacity.animation(.easeIn(duration: 0.3)))
                         }
                     }
                     .allowsHitTesting(style.showControls)
                     .onAppear {
-                        let fileRepository = FileRepository.shared
-
-                        // 1. High-res cached → use immediately
-                        if let fullResCachedURL = fileRepository.getCachedFileURL(
-                            for: viewData.url,
-                            withChecksum: viewData.checksum
-                        ) {
-                            self.cachedURL = fullResCachedURL
-                            self.imageSource = nil
-                            return
-                        }
-
-                        // 2. Low-res cached → use immediately, cache high-res in background
-                        if let lowResUrl = viewData.lowResUrl,
-                           lowResUrl != viewData.url,
-                           let lowResCachedURL = fileRepository.getCachedFileURL(
-                               for: lowResUrl,
-                               withChecksum: viewData.lowResChecksum
-                           ) {
-                            self.cachedURL = lowResCachedURL
-                            self.imageSource = nil
-                            cacheVideo(fileRepository: fileRepository, url: viewData.url, checksum: viewData.checksum)
-                            return
-                        }
-
-                        // 3. Nothing cached → stream remote URL, cache in background
-                        self.cachedURL = viewData.url
-                        self.imageSource = viewModel.imageSource
-
-                        // Cache both resolutions as a failsafe: if the high-res
-                        // download fails or is canceled, the low-res version is
-                        // available as a fallback on next open.
-                        cacheVideo(fileRepository: fileRepository, url: viewData.url, checksum: viewData.checksum)
-                        if let lowResUrl = viewData.lowResUrl, lowResUrl != viewData.url {
-                            cacheVideo(
-                                fileRepository: fileRepository,
-                                url: lowResUrl,
-                                checksum: viewData.lowResChecksum
-                            )
-                        }
+                        self.resolveSource(viewData: viewData)
+                    }
+                    // The player only swaps when its identity changes, and `cachedURL` is
+                    // deliberately not part of it so a low-res to high-res swap cannot restart
+                    // playback (#6254).
+                    .onChangeOf(viewData) { newViewData in
+                        self.resolveSource(viewData: newViewData)
+                        self.playerRefreshToggle.toggle()
                     }
                     .applyMediaWidth(size: style.size)
                     .applyMediaHeight(size: style.size, aspectRatio: self.aspectRatio(style: style))
@@ -184,6 +168,7 @@ struct VideoComponentView: View {
                     .padding(style.padding.extend(by: style.border?.width ?? 0))
                     .shape(border: style.border, shape: style.shape)
                     .clipped()
+                    .contentShape(contentShape)
                     .shadow(shadow: style.shadow, shape: style.shape?.toInsettableShape(size: size))
                     .padding(style.margin)
                 }
@@ -196,6 +181,66 @@ struct VideoComponentView: View {
                 updatePlayableState(isPlayable: newState?.isActiveOrNeighbor ?? true)
             }
 
+    }
+
+    /// Picks the best available source for the current appearance and hands it to the player.
+    private func resolveSource(viewData: VideoComponentStyle.ViewData) {
+        let fileRepository = FileRepository.shared
+
+        // 1. High-res cached → use immediately
+        if let fullResCachedURL = fileRepository.getCachedFileURL(
+            for: viewData.url,
+            withChecksum: viewData.checksum
+        ) {
+            self.cachedURL = fullResCachedURL
+            self.imageSource = nil
+            return
+        }
+
+        // 2. Low-res cached → use immediately, cache high-res in background
+        if let lowResUrl = viewData.lowResUrl,
+           lowResUrl != viewData.url,
+           let lowResCachedURL = fileRepository.getCachedFileURL(
+               for: lowResUrl,
+               withChecksum: viewData.lowResChecksum
+           ) {
+            self.cachedURL = lowResCachedURL
+            self.imageSource = nil
+            cacheVideo(fileRepository: fileRepository, url: viewData.url, checksum: viewData.checksum)
+            return
+        }
+
+        // 3. Nothing cached → stream remote URL, cache in background
+        self.cachedURL = viewData.url
+        self.imageSource = viewModel.imageSource
+
+        // Cache both resolutions as a failsafe: if the high-res
+        // download fails or is canceled, the low-res version is
+        // available as a fallback on next open.
+        cacheVideo(fileRepository: fileRepository, url: viewData.url, checksum: viewData.checksum)
+        if let lowResUrl = viewData.lowResUrl, lowResUrl != viewData.url {
+            cacheVideo(
+                fileRepository: fileRepository,
+                url: lowResUrl,
+                checksum: viewData.lowResChecksum
+            )
+        }
+    }
+
+    /// Gives the thumbnail the video's dimensions, so it lays out at the video's size rather than its own
+    /// and can't render beyond the video when the two have different aspect ratios.
+    static func thumbnailSource(
+        _ source: PaywallComponent.ThemeImageUrls,
+        sizedLike style: VideoComponentStyle
+    ) -> PaywallComponent.ThemeImageUrls {
+        return .init(
+            light: source.light.resized(width: style.widthLight, height: style.heightLight),
+            // Always set so the thumbnail follows the video's dark dimensions, even without a dark thumbnail.
+            dark: (source.dark ?? source.light).resized(
+                width: style.widthDark ?? style.widthLight,
+                height: style.heightDark ?? style.heightLight
+            )
+        )
     }
 
     private func aspectRatio(style: VideoComponentStyle) -> Double {

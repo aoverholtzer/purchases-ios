@@ -982,7 +982,6 @@ private extension OfferingsManagerTests {
                             metadata: offering.metadata,
                             paywallComponents: nil,
                             hasPaywallComponents: hasPaywallComponents,
-                            draftPaywallComponents: nil,
                             availablePackages: offering.packages.map { package in
                                 .init(
                                     identifier: package.identifier,
@@ -1042,7 +1041,7 @@ extension OfferingsManagerTests {
         expect(result).to(beSuccess())
     }
 
-    func testGetOfferingsKeepsPaywallComponentsWhenRemoteConfigManagerIsNil() {
+    func testGetOfferingsUsesLightweightResponse() {
         self.mockOfferings.stubbedGetOfferingsCompletionResult = .success(MockData.anyBackendOfferingsContents)
 
         let result = waitUntilValue { completed in
@@ -1050,40 +1049,10 @@ extension OfferingsManagerTests {
         }
 
         expect(result).to(beSuccess())
-        expect(self.mockOfferingsFactory.invokedCreateOfferingsShouldCreatePaywallComponents) == true
-    }
-
-    func testGetOfferingsSkipsPaywallComponentsWhenRemoteConfigManagerIsEnabled() {
-        let mockRemoteConfigManager = MockRemoteConfigManager()
-        mockRemoteConfigManager.isDisabled = false
-        let manager = self.makeOfferingsManager(remoteConfigManager: mockRemoteConfigManager)
-        self.mockOfferings.stubbedGetOfferingsCompletionResult = .success(MockData.anyBackendOfferingsContents)
-
-        let result = waitUntilValue { completed in
-            manager.offerings(appUserID: MockData.anyAppUserID) { completed($0) }
-        }
-
-        expect(result).to(beSuccess())
-        expect(self.mockOfferingsFactory.invokedCreateOfferingsShouldCreatePaywallComponents) == false
-    }
-
-    func testGetOfferingsKeepsPaywallComponentsWhenRemoteConfigManagerIsDisabled() {
-        let mockRemoteConfigManager = MockRemoteConfigManager()
-        mockRemoteConfigManager.isDisabled = true
-        let manager = self.makeOfferingsManager(remoteConfigManager: mockRemoteConfigManager)
-        self.mockOfferings.stubbedGetOfferingsCompletionResult = .success(MockData.anyBackendOfferingsContents)
-
-        let result = waitUntilValue { completed in
-            manager.offerings(appUserID: MockData.anyAppUserID) { completed($0) }
-        }
-
-        expect(result).to(beSuccess())
-        expect(self.mockOfferingsFactory.invokedCreateOfferingsShouldCreatePaywallComponents) == true
     }
 
     func testGetOfferingsUsesPrunedMemoryCacheWhenRemoteConfigManagerIsEnabled() {
         let mockRemoteConfigManager = MockRemoteConfigManager()
-        mockRemoteConfigManager.isDisabled = false
         let manager = self.makeOfferingsManager(remoteConfigManager: mockRemoteConfigManager)
         let cachedOfferings = MockData.makeSampleOfferings(hasPaywallComponents: true)
         self.mockDeviceCache.stubbedOfferings = cachedOfferings
@@ -1098,102 +1067,42 @@ extension OfferingsManagerTests {
         expect(self.mockOfferings.invokedGetOfferingsForAppUserID) == false
     }
 
-    func testGetOfferingsRefetchesPrunedMemoryCacheWhenRemoteConfigManagerIsDisabled() throws {
+    func testGetOfferingsCarriesFullResponseDataToDiskCache() throws {
         let mockRemoteConfigManager = MockRemoteConfigManager()
-        mockRemoteConfigManager.isDisabled = true
         let manager = self.makeOfferingsManager(
             remoteConfigManager: mockRemoteConfigManager,
             offeringsFactory: OfferingsFactory(systemInfo: self.mockSystemInfo)
         )
-        self.mockDeviceCache.stubbedOfferings = MockData.makeSampleOfferings(hasPaywallComponents: true)
-        self.mockDeviceCache.stubbedOfferingCacheStatus = .valid
         let response: OfferingsResponse = try BaseHTTPResponseTest.decodeFixture("OfferingsWithPaywallComponents")
         let uiConfig: UIConfig = try BaseHTTPResponseTest.decodeFixture("UIConfig")
-        let offeringResp = OfferingsResponse(
+        let decodedOfferingResponse = OfferingsResponse(
             currentOfferingId: response.currentOfferingId,
             offerings: response.offerings,
             placements: response.placements,
             targeting: response.targeting,
             uiConfig: uiConfig
         )
+        let rawResponseData = try decodedOfferingResponse.jsonEncodedData
+        let offeringResp = try OfferingsResponse.create(with: rawResponseData)
         self.mockOfferings.stubbedGetOfferingsCompletionResult = .success(
-            Offerings.Contents(response: offeringResp, httpResponseOriginalSource: .mainServer)
+            Offerings.Contents(
+                response: offeringResp,
+                httpResponseOriginalSource: .mainServer
+            )
         )
+        self.mockOfferings.stubbedGetOfferingsRawResponseData = rawResponseData
 
         let result = waitUntilValue { completed in
             manager.offerings(appUserID: MockData.anyAppUserID) { completed($0) }
         }
 
         expect(result).to(beSuccess())
-        expect(self.mockOfferings.invokedGetOfferingsForAppUserID) == true
-        expect(result?.value?.offering(identifier: "paywall_components")?.paywallComponents).toNot(beNil())
-    }
-
-    func testGetOfferingsRefetchesIfRemoteConfigDisablesBeforeReadinessDelivery() throws {
-        let mockRemoteConfigManager = MockRemoteConfigManager()
-        mockRemoteConfigManager.isDisabled = false
-        mockRemoteConfigManager.shouldStoreTopicCompletion = true
-        let manager = self.makeOfferingsManager(
-            remoteConfigManager: mockRemoteConfigManager,
-            offeringsFactory: OfferingsFactory(systemInfo: self.mockSystemInfo)
-        )
-        let response: OfferingsResponse = try BaseHTTPResponseTest.decodeFixture("OfferingsWithPaywallComponents")
-        let uiConfig: UIConfig = try BaseHTTPResponseTest.decodeFixture("UIConfig")
-        let offeringResp = OfferingsResponse(
-            currentOfferingId: response.currentOfferingId,
-            offerings: response.offerings,
-            placements: response.placements,
-            targeting: response.targeting,
-            uiConfig: uiConfig
-        )
-        self.mockOfferings.stubbedGetOfferingsCompletionResult = .success(
-            Offerings.Contents(response: offeringResp, httpResponseOriginalSource: .mainServer)
-        )
-
-        let deliveredResult: Atomic<Result<Offerings, OfferingsManager.Error>?> = nil
-        manager.offerings(appUserID: MockData.anyAppUserID) { deliveredResult.value = $0 }
-
-        expect(self.mockOfferings.invokedGetOfferingsForAppUserIDCount).toEventually(equal(1))
-        expect(mockRemoteConfigManager.invokedTopicCount).toEventually(beGreaterThan(0))
-        expect(deliveredResult.value).to(beNil())
-
-        mockRemoteConfigManager.isDisabled = true
-        mockRemoteConfigManager.completeStoredTopic()
-
-        expect(deliveredResult.value).toEventually(beSuccess())
-        expect(self.mockOfferings.invokedGetOfferingsForAppUserIDCount) == 2
-        let deliveredOffering = deliveredResult.value?.value?.offering(identifier: "paywall_components")
-        expect(deliveredOffering?.paywallComponents).toNot(beNil())
-    }
-
-    func testGetOfferingsCachesFullPaywallComponentsToDiskWhenRemoteConfigManagerIsEnabled() throws {
-        let mockRemoteConfigManager = MockRemoteConfigManager()
-        mockRemoteConfigManager.isDisabled = false
-        let manager = self.makeOfferingsManager(
-            remoteConfigManager: mockRemoteConfigManager,
-            offeringsFactory: OfferingsFactory(systemInfo: self.mockSystemInfo)
-        )
-        let response: OfferingsResponse = try BaseHTTPResponseTest.decodeFixture("OfferingsWithPaywallComponents")
-        let uiConfig: UIConfig = try BaseHTTPResponseTest.decodeFixture("UIConfig")
-        let offeringResp = OfferingsResponse(
-            currentOfferingId: response.currentOfferingId,
-            offerings: response.offerings,
-            placements: response.placements,
-            targeting: response.targeting,
-            uiConfig: uiConfig
-        )
-        self.mockOfferings.stubbedGetOfferingsCompletionResult = .success(
-            Offerings.Contents(response: offeringResp, httpResponseOriginalSource: .mainServer)
-        )
-
-        let result = waitUntilValue { completed in
-            manager.offerings(appUserID: MockData.anyAppUserID) { completed($0) }
-        }
-
-        expect(result).to(beSuccess())
-        expect(result?.value?.offering(identifier: "paywall_components")?.paywallComponents).to(beNil())
+        expect(result?.value?.offering(identifier: "paywall_components")?.internalPaywallComponents).to(beNil())
         expect(self.mockDeviceCache.latestCachedOfferingsContents?.response.offerings.first?.paywallComponents)
-            .toNot(beNil())
+            .to(beNil())
+        expect(self.mockDeviceCache.latestCachedOfferingsContents?.response.offerings.first?.hasPaywallComponents)
+            == true
+        expect(self.mockDeviceCache.latestCachedOfferingsFetchResult?.rawResponseData).toNot(beNil())
     }
 
     func testGetOfferingsDoesNotDeliverUntilConfigReady() {
@@ -1231,6 +1140,35 @@ extension OfferingsManagerTests {
 
         mockRemoteConfigManager.completeStoredBlobReads()
         expect(delivered.value).toEventually(beTrue())
+    }
+
+    func testGetOfferingsAppliesLocaleSettingsBeforeDelivery() {
+        let mockRemoteConfigManager = MockRemoteConfigManager()
+        mockRemoteConfigManager.shouldStoreTopicCompletion = true
+        mockRemoteConfigManager.storedTopicCompletionTopics = [.sdkSettings]
+        let settingsProvider = SDKSettingsConfigProvider(manager: mockRemoteConfigManager)
+        self.mockSystemInfo = MockSystemInfo(
+            finishTransactions: true,
+            preferredLocalesProvider: .mock(bundlePreferredLocale: "en", locales: ["zh-Hans"])
+        )
+        let manager = self.makeOfferingsManager(remoteConfigManager: mockRemoteConfigManager,
+                                                sdkSettingsConfigProvider: settingsProvider)
+        self.mockOfferings.stubbedGetOfferingsCompletionResult = .success(MockData.anyBackendOfferingsContents)
+
+        let deliveredLocales: Atomic<[String]?> = nil
+        let systemInfo = self.mockSystemInfo!
+        manager.offerings(appUserID: MockData.anyAppUserID) { _ in
+            deliveredLocales.value = systemInfo.preferredLocales
+        }
+
+        expect(mockRemoteConfigManager.invokedTopicCount).toEventually(beGreaterThan(0))
+        expect(deliveredLocales.value).to(beNil())
+
+        mockRemoteConfigManager.completeStoredTopic(with: [
+            "default": .init(content: ["paywalls": ["prefer_application_locale": true]])
+        ])
+
+        expect(deliveredLocales.value).toEventually(equal(["en", "zh-Hans"]))
     }
 
     func testGetOfferingsDeliversWhenUiConfigResolutionFails() {
@@ -1476,9 +1414,21 @@ extension OfferingsManagerTests {
         expect(mockRemoteConfigManager.invokedTopicCount) > 0
     }
 
+    func testGeneralInvalidateAndRefetchClearsDiskCache() {
+        let manager = self.makeOfferingsManager(remoteConfigManager: nil)
+        self.mockDeviceCache.stubbedOfferings = MockData.makeSampleOfferings()
+        self.mockOfferings.stubbedGetOfferingsCompletionResult = .failure(.networkError(.serverDown()))
+
+        manager.invalidateAndReFetchCachedOfferingsIfAppropiate(appUserID: MockData.anyAppUserID)
+
+        expect(self.mockDeviceCache.clearCachedOfferingsCount) == 1
+        expect(self.mockDeviceCache.clearInMemoryOfferingsCacheCount) == 0
+    }
+
     private func makeOfferingsManager(
         remoteConfigManager: RemoteConfigManagerType?,
         offeringsFactory: OfferingsFactory? = nil,
+        sdkSettingsConfigProvider: SDKSettingsConfigProviderType? = nil,
         workflowAssetPrewarmer: WorkflowAssetPrewarmingType? = nil
     ) -> OfferingsManager {
         return OfferingsManager(deviceCache: self.mockDeviceCache,
@@ -1489,6 +1439,7 @@ extension OfferingsManagerTests {
                                 productsManager: self.mockProductsManager,
                                 diagnosticsTracker: self.mockDiagnosticsTracker,
                                 remoteConfigManager: remoteConfigManager,
+                                sdkSettingsConfigProvider: sdkSettingsConfigProvider,
                                 workflowAssetPrewarmer: workflowAssetPrewarmer)
     }
 

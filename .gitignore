@@ -27,6 +27,8 @@ Carthage
 .ruby-version
 .bundle/
 .build/
+# Per-platform derived data written by the generate_swiftinterface lane.
+.build-*/
 vendor/
 CarthageUploads
 *.bck
@@ -89,12 +91,13 @@ CI.xcconfig
 # Tuist workspaces
 RevenueCat-Tuist.xcworkspace/
 Projects/**/*.xcodeproj
+Projects/SDKUpdateTester/*.xcworkspace
 Examples/**/*.xcodeproj
 
 Projects/**/xcshareddata/
 Projects/**/*.xcworkspacedata
 
-Examples/**/.xcworkspacedata
+Examples/**/*.xcworkspacedata
 Examples/**/*.xcscheme
 Examples/**/xcshareddata/**
 

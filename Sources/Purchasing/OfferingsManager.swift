@@ -26,9 +26,10 @@ class OfferingsManager {
     private let productsManager: ProductsManagerType
     private let diagnosticsTracker: DiagnosticsTrackerType?
     private let dateProvider: DateProvider
-    // Nil when remote config is disabled, in which case offerings delivery is unchanged.
+    // Nil when remote config is unavailable, in which case offerings delivery is unchanged.
     private let remoteConfigManager: RemoteConfigManagerType?
     private let uiConfigProvider: UiConfigProvider?
+    private let sdkSettingsConfigProvider: SDKSettingsConfigProviderType?
     private let workflowAssetPrewarmer: WorkflowAssetPrewarmingType?
 
     init(deviceCache: DeviceCache,
@@ -41,6 +42,7 @@ class OfferingsManager {
          dateProvider: DateProvider = DateProvider(),
          remoteConfigManager: RemoteConfigManagerType? = nil,
          uiConfigProvider: UiConfigProvider? = nil,
+         sdkSettingsConfigProvider: SDKSettingsConfigProviderType? = nil,
          workflowAssetPrewarmer: WorkflowAssetPrewarmingType? = nil) {
         self.deviceCache = deviceCache
         self.operationDispatcher = operationDispatcher
@@ -52,6 +54,7 @@ class OfferingsManager {
         self.dateProvider = dateProvider
         self.remoteConfigManager = remoteConfigManager
         self.uiConfigProvider = uiConfigProvider
+        self.sdkSettingsConfigProvider = sdkSettingsConfigProvider
         self.workflowAssetPrewarmer = workflowAssetPrewarmer
     }
 
@@ -87,15 +90,6 @@ class OfferingsManager {
                 return
             }
 
-            guard !self.shouldRefreshOfferingsWithPrunedComponents(memoryCachedOfferings) else {
-                self.fetchFromNetworkAndTrackResult(appUserID: appUserID,
-                                                    fetchPolicy: fetchPolicy,
-                                                    trackingContext: trackingContext,
-                                                    cacheStatus: .stale,
-                                                    completion: completion)
-                return
-            }
-
             let cacheStatus = self.deviceCache.offeringsCacheStatus(isAppBackgrounded: isAppBackgrounded)
             Logger.debug(Strings.offering.vending_offerings_cache_from_memory)
             if cacheStatus == .stale {
@@ -109,9 +103,7 @@ class OfferingsManager {
             // delivery (a no-op once config has synced). A stale snapshot may be returned
             // even if the background refresh finished first; that matches the stale-cache
             // model, and the refresh still updates the cache for the next call.
-            self.deliverCachedOfferingsWhenConfigReady(appUserID: appUserID,
-                                                       offerings: memoryCachedOfferings,
-                                                       fetchPolicy: fetchPolicy,
+            self.deliverCachedOfferingsWhenConfigReady(offerings: memoryCachedOfferings,
                                                        trackingContext: trackingContext,
                                                        cacheStatus: cacheStatus,
                                                        completion: completion)
@@ -130,12 +122,14 @@ class OfferingsManager {
     ) {
         // We keep track of preferred locales at the time of launching the request
         let preferredLocales = systemInfo.preferredLocales
-        self.backend.offerings.getOfferings(appUserID: appUserID, isAppBackgrounded: isAppBackgrounded) { result in
+        self.backend.offerings.getOfferings(
+            appUserID: appUserID,
+            isAppBackgrounded: isAppBackgrounded
+        ) { result in
             switch result {
-            case let .success(contents):
-                self.handleOfferingsBackendResult(with: contents,
+            case let .success(fetchResult):
+                self.handleOfferingsBackendResult(with: fetchResult,
                                                   appUserID: appUserID,
-                                                  isAppBackgrounded: isAppBackgrounded,
                                                   fetchPolicy: fetchPolicy,
                                                   preferredLocales: preferredLocales,
                                                   completion: completion)
@@ -152,11 +146,6 @@ class OfferingsManager {
                         // leaving workflow resolution unresolved.
                         self.deliverWhenConfigReady(
                             offerings: offerings.offerings,
-                            refreshIfNeeded: {
-                                self.fetchFromNetwork(appUserID: appUserID,
-                                                      fetchPolicy: fetchPolicy,
-                                                      completion: completion)
-                            },
                             deliver: {
                                 self.dispatchCompletionOnMainThreadIfPossible(completion, value: .success(offerings))
                             }
@@ -244,7 +233,9 @@ private extension OfferingsManager {
         fetchPolicy: FetchPolicy,
         completion: (@escaping @Sendable (OfferingsResultData?) -> Void)
     ) {
-        guard let contents = self.deviceCache.cachedOfferingsContents(appUserID: appUserID) else {
+        guard let contents = self.deviceCache.cachedOfferingsContents(
+            appUserID: appUserID
+        ) else {
             completion(nil)
             return
         }
@@ -324,8 +315,7 @@ private extension OfferingsManager {
             if let createdOfferings = self.offeringsFactory.createOfferings(
                 from: productsByID,
                 contents: contents,
-                loadedFromDiskCache: loadedFromDiskCache,
-                shouldCreatePaywallComponents: self.shouldCreatePaywallComponents
+                loadedFromDiskCache: loadedFromDiskCache
             ) {
                 completion(.success(OfferingsResultData(offerings: createdOfferings,
                                                         requestedProductIds: productIdentifiers,
@@ -336,22 +326,21 @@ private extension OfferingsManager {
         }
     }
 
-    // swiftlint:disable:next function_parameter_count
     func handleOfferingsBackendResult(
-        with contents: Offerings.Contents,
+        with fetchResult: OfferingsFetchResult,
         appUserID: String,
-        isAppBackgrounded: Bool,
         fetchPolicy: FetchPolicy,
         preferredLocales: [String],
         completion: (@MainActor @Sendable (Result<OfferingsResultData, Error>) -> Void)?
     ) {
+        let contents = fetchResult.contents
         self.createOfferings(from: contents, loadedFromDiskCache: false, fetchPolicy: fetchPolicy) { result in
             switch result {
             case let .success(offeringsResultData):
                 Logger.rcSuccess(Strings.offering.offerings_stale_updated_from_network)
 
                 self.deviceCache.cache(offerings: offeringsResultData.offerings,
-                                       diskContents: contents,
+                                       fetchResult: fetchResult,
                                        preferredLocales: preferredLocales,
                                        appUserID: appUserID)
 
@@ -362,11 +351,6 @@ private extension OfferingsManager {
                 // `workflows` topic is available for resolving a workflow right after this call.
                 self.deliverWhenConfigReady(
                     offerings: offeringsResultData.offerings,
-                    refreshIfNeeded: {
-                        self.fetchFromNetwork(appUserID: appUserID,
-                                              fetchPolicy: fetchPolicy,
-                                              completion: completion)
-                    },
                     deliver: {
                         self.dispatchCompletionOnMainThreadIfPossible(completion,
                                                                       value: .success(offeringsResultData))
@@ -425,12 +409,11 @@ private extension OfferingsManager {
     }
 
     /// Invokes `deliver` once the paywall config data `getOfferings` depends on is ready:
-    /// the `workflows` topic (with its prefetch-flagged blobs) and the `ui_config` body,
-    /// resolved concurrently. Both are best-effort (nil on failure, never throwing), so
+    /// SDK settings first, then the `workflows` topic (with its prefetch-flagged blobs) and `ui_config` body,
+    /// resolved concurrently. These are best-effort (nil on failure, never throwing), so
     /// delivery can never be stranded; when no manager is wired, `deliver` runs immediately.
     private func deliverWhenConfigReady(
         offerings: Offerings,
-        refreshIfNeeded: @escaping () -> Void,
         deliver: @escaping () -> Void
     ) {
         guard let remoteConfigManager = self.remoteConfigManager else {
@@ -438,40 +421,29 @@ private extension OfferingsManager {
             return
         }
         Task {
+            if let sdkSettingsConfigProvider = self.sdkSettingsConfigProvider {
+                let settings = await sdkSettingsConfigProvider.settings()
+                self.systemInfo.setPreferApplicationLocale(settings.paywalls?.preferApplicationLocale == true)
+            }
             let uiConfigProvider = self.uiConfigProvider ?? UiConfigProvider(manager: remoteConfigManager)
             async let workflowBodyDataReady: Void = self.cacheWorkflowBodyDataAndScheduleAssetPrewarmingIfNeeded(
                 remoteConfigManager: remoteConfigManager,
-                includingOfferingId: offerings.current?.identifier
+                offerings: offerings
             )
             async let uiConfigReady = uiConfigProvider.getUiConfig()
             _ = await (workflowBodyDataReady, uiConfigReady)
-
-            if self.shouldRefreshOfferingsWithPrunedComponents(offerings) {
-                refreshIfNeeded()
-            } else {
-                deliver()
-            }
+            deliver()
         }
     }
 
-    // swiftlint:disable:next function_parameter_count
     private func deliverCachedOfferingsWhenConfigReady(
-        appUserID: String,
         offerings: Offerings,
-        fetchPolicy: FetchPolicy,
         trackingContext: OfferingsTrackingContext,
         cacheStatus: CacheStatus,
         completion: (@MainActor @Sendable (Result<Offerings, Error>) -> Void)?
     ) {
         self.deliverWhenConfigReady(
             offerings: offerings,
-            refreshIfNeeded: {
-                self.fetchFromNetworkAndTrackResult(appUserID: appUserID,
-                                                    fetchPolicy: fetchPolicy,
-                                                    trackingContext: trackingContext,
-                                                    cacheStatus: .stale,
-                                                    completion: completion)
-            },
             deliver: {
                 // Track inside the gate so the recorded latency includes the readiness wait.
                 self.trackGetOfferingsResultIfNeeded(trackDiagnostics: trackingContext.trackDiagnostics,
@@ -487,31 +459,18 @@ private extension OfferingsManager {
 
     private func cacheWorkflowBodyDataAndScheduleAssetPrewarmingIfNeeded(
         remoteConfigManager: RemoteConfigManagerType,
-        includingOfferingId: String?
+        offerings: Offerings
     ) async {
         if let workflowAssetPrewarmer = self.workflowAssetPrewarmer {
             await workflowAssetPrewarmer.scheduleAssetPrewarmingForPrefetchedWorkflows(
-                includingOfferingId: includingOfferingId
+                includingOfferingId: offerings.current?.identifier
             )
+            // Body cache is ready. URL publish reads that cache and must not delay offerings.
+            self.operationDispatcher.dispatchOnWorkerThread {
+                await workflowAssetPrewarmer.publishWebBundleURLs(offerings: offerings)
+            }
         } else {
             _ = await remoteConfigManager.awaitTopicAndPrefetchBlobsReady(.workflows)
-        }
-    }
-
-    /// Keep the offerings-provided components path when remote config is not active. When it is active,
-    /// workflows resolve paywall components from `/v1/config`, so retaining the offerings copy duplicates memory.
-    var shouldCreatePaywallComponents: Bool {
-        return self.remoteConfigManager?.isDisabled ?? true
-    }
-
-    /// If remote config was disabled after a workflows-enabled offerings fetch, the in-memory offering
-    /// can still carry only the lightweight paywall marker, not the renderable components payload.
-    /// Refetch so the legacy offerings paywall fallback is restored for the disabled-RC path.
-    func shouldRefreshOfferingsWithPrunedComponents(_ offerings: Offerings) -> Bool {
-        guard self.remoteConfigManager?.isDisabled == true else { return false }
-
-        return offerings.all.values.contains { offering in
-            offering.hasPaywallComponents && offering.internalPaywallComponents == nil
         }
     }
 

@@ -30,8 +30,6 @@ public struct PaywallView: View {
     private let fonts: PaywallFontProvider
     private let displayCloseButton: Bool
     private let paywallViewOwnsPurchaseHandler: Bool
-    private let useDraftPaywall: Bool
-
     @StateObject
     private var internalPurchaseHandler: PurchaseHandler
 
@@ -52,11 +50,18 @@ public struct PaywallView: View {
     private var workflowContext: WorkflowContext?
 
     @State
-    private var customerInfo: CustomerInfo?
-    @State
     private var error: NSError?
 
     private var promoOfferCache: PaywallPromoOfferCache?
+
+    private var displaysPurchaseAndRestoreErrors: Bool
+
+    private var workflowPresentationErrorHandler: WorkflowPresentationErrorHandler?
+
+    @State
+    private var presentationBridge: PaywallPresentationBridge
+
+    private var checkpointGateController: CheckpointWorkflowGateController?
 
     private var initializationError: NSError?
 
@@ -78,10 +83,11 @@ public struct PaywallView: View {
     /// an error will be displayed.
     /// - Warning: `Purchases` must have been configured prior to displaying it.
     /// If you want to handle that, you can use ``init(offering:)`` instead.
+    @available(*, deprecated, message: "Use the initializer with performPurchaseWithContext instead.")
     public init(
         fonts: PaywallFontProvider = DefaultPaywallFontProvider(),
         displayCloseButton: Bool = false,
-        performPurchase: PerformPurchase? = nil,
+        performPurchase: PerformPurchase?,
         performRestore: PerformRestore? = nil
     ) {
         let purchaseHandler = PurchaseHandler.default(performPurchase: performPurchase, performRestore: performRestore)
@@ -104,21 +110,80 @@ public struct PaywallView: View {
     /// due to invalid data, a default paywall will be displayed.
     /// - Note: Specifying this parameter means that it will ignore the offering configured in an active experiment.
     /// - Warning: `Purchases` must have been configured prior to displaying it.
+    @available(*, deprecated, message: "Use the initializer with performPurchaseWithContext instead.")
     public init(
         offering: Offering,
         fonts: PaywallFontProvider = DefaultPaywallFontProvider(),
         displayCloseButton: Bool = false,
-        performPurchase: PerformPurchase? = nil,
+        performPurchase: PerformPurchase?,
         performRestore: PerformRestore? = nil
     ) {
+        let purchaseHandler = PurchaseHandler.default(performPurchase: performPurchase, performRestore: performRestore)
+
         self.init(
+            configuration: .init(
+                offering: offering,
+                fonts: fonts,
+                displayCloseButton: displayCloseButton,
+                purchaseHandler: purchaseHandler
+            )
+        )
+    }
+
+    /// Create a view to display the paywall in `Offerings.current`.
+    /// - Parameters:
+    ///   - fonts: The font provider for the paywall.
+    ///   - displayCloseButton: Whether to display a close button.
+    ///   - performPurchaseWithContext: An optional callback responsible for applying the selected promotional offer.
+    ///     Only used when `purchasesAreCompletedBy` is `.myApp`.
+    ///   - performRestore: An optional callback that restores purchases. Only used when `purchasesAreCompletedBy`
+    ///     is `.myApp`.
+    /// - Note: If loading the current `Offering` fails (if the user is offline, for example),
+    /// an error will be displayed.
+    /// - Warning: `Purchases` must have been configured prior to displaying it.
+    /// If you want to handle that, you can use ``init(offering:)`` instead.
+    @_disfavoredOverload // Keep existing trailing-closure calls bound to the legacy initializer.
+    public init(
+        fonts: PaywallFontProvider = DefaultPaywallFontProvider(),
+        displayCloseButton: Bool = false,
+        performPurchaseWithContext: PerformPurchaseWithContext? = nil,
+        performRestore: PerformRestore? = nil
+    ) {
+        self.init(configuration: .init(
+            fonts: fonts,
+            displayCloseButton: displayCloseButton,
+            purchaseHandler: .default(performRestore: performRestore,
+                                      performPurchaseWithContext: performPurchaseWithContext)
+        ))
+    }
+
+    /// Create a view to display the paywall in a given `Offering`.
+    /// - Parameters:
+    ///   - offering: The offering to display, overriding the current offering and experiment assignment.
+    ///   - fonts: The font provider for the paywall.
+    ///   - displayCloseButton: Whether to display a close button.
+    ///   - performPurchaseWithContext: An optional callback responsible for applying the selected promotional offer.
+    ///     Only used when `purchasesAreCompletedBy` is `.myApp`.
+    ///   - performRestore: An optional callback that restores purchases. Only used when `purchasesAreCompletedBy`
+    ///     is `.myApp`.
+    /// - Note: If `offering` does not have a current paywall (`hasPaywall == false`), or it fails to load
+    /// due to invalid data, a default paywall will be displayed.
+    /// - Warning: `Purchases` must have been configured prior to displaying it.
+    @_disfavoredOverload // Keep existing trailing-closure calls bound to the legacy initializer.
+    public init(
+        offering: Offering,
+        fonts: PaywallFontProvider = DefaultPaywallFontProvider(),
+        displayCloseButton: Bool = false,
+        performPurchaseWithContext: PerformPurchaseWithContext? = nil,
+        performRestore: PerformRestore? = nil
+    ) {
+        self.init(configuration: .init(
             offering: offering,
             fonts: fonts,
             displayCloseButton: displayCloseButton,
-            useDraftPaywall: false,
-            performPurchase: performPurchase,
-            performRestore: performRestore
-            )
+            purchaseHandler: .default(performRestore: performRestore,
+                                      performPurchaseWithContext: performPurchaseWithContext)
+        ))
     }
 
     // swiftlint:disable:next missing_docs
@@ -140,7 +205,6 @@ public struct PaywallView: View {
         offering: Offering,
         fonts: PaywallFontProvider = DefaultPaywallFontProvider(),
         displayCloseButton: Bool = false,
-        useDraftPaywall: Bool,
         introEligibility: TrialOrIntroEligibilityChecker? = nil,
         simulatePromoEligible: Bool = false,
         performPurchase: PerformPurchase? = nil,
@@ -153,10 +217,9 @@ public struct PaywallView: View {
                 offering: offering,
                 fonts: fonts,
                 displayCloseButton: displayCloseButton,
-                useDraftPaywall: useDraftPaywall,
                 introEligibility: introEligibility,
                 purchaseHandler: purchaseHandler,
-                promoOfferCache: simulatePromoEligible ? PaywallPromoOfferCache(simulateEligible: true) : nil
+                promoOfferCache: .simulated(if: simulatePromoEligible)
             )
         )
     }
@@ -170,6 +233,7 @@ public struct PaywallView: View {
         fonts: PaywallFontProvider = DefaultPaywallFontProvider(),
         displayCloseButton: Bool = false,
         introEligibility: TrialOrIntroEligibilityChecker? = nil,
+        simulatePromoEligible: Bool = false,
         performPurchase: PerformPurchase? = nil,
         performRestore: PerformRestore? = nil
     ) {
@@ -181,9 +245,10 @@ public struct PaywallView: View {
             fonts: fonts,
             displayCloseButton: displayCloseButton,
             introEligibility: introEligibility,
-            purchaseHandler: purchaseHandler
+            purchaseHandler: purchaseHandler,
+            promoOfferCache: .simulated(if: simulatePromoEligible)
         )
-        configuration.injectedWorkflowContext = workflowContext
+        configuration.workflowContext = workflowContext
 
         self.init(configuration: configuration)
     }
@@ -192,7 +257,7 @@ public struct PaywallView: View {
         self.paywallViewOwnsPurchaseHandler = paywallViewOwnsPurchaseHandler
         if paywallViewOwnsPurchaseHandler {
             self._internalPurchaseHandler = .init(wrappedValue: configuration.purchaseHandler)
-            self.externalPurchaseHandler = PurchaseHandler.default()
+            self.externalPurchaseHandler = configuration.purchaseHandler
         } else {
             // this is unused and is only present to fulfill the need to have an object assigned
             // to a @StateObject
@@ -202,24 +267,26 @@ public struct PaywallView: View {
 
         self._introEligibility = .init(wrappedValue: configuration.introEligibility ?? .default())
 
-        let initialPaywallViewData = configuration.purchaseHandler.cachedInitialPaywallViewData(
-            for: configuration.content,
-            injectedWorkflowContext: configuration.injectedWorkflowContext
-        )
-        self._workflowContext = .init(initialValue: initialPaywallViewData?.workflowContext)
-        self._offering = .init(
-            initialValue: initialPaywallViewData?.offering
-        )
-        self._customerInfo = .init(
-            initialValue: configuration.customerInfo ?? Self.loadCachedCustomerInfoIfPossible()
-        )
+        if let workflowContext = configuration.workflowContext {
+            self._workflowContext = .init(initialValue: workflowContext)
+            self._offering = .init(initialValue: workflowContext.initialOffering)
+        } else {
+            let initialPaywallViewData = configuration.purchaseHandler.cachedInitialPaywallViewData(
+                for: configuration.content
+            )
+            self._workflowContext = .init(initialValue: initialPaywallViewData?.workflowContext)
+            self._offering = .init(initialValue: initialPaywallViewData?.offering)
+        }
 
         self.contentToDisplay = configuration.content
         self.mode = configuration.mode
         self.fonts = configuration.fonts
         self.displayCloseButton = configuration.displayCloseButton
-        self.useDraftPaywall = configuration.useDraftPaywall
         self.promoOfferCache = configuration.promoOfferCache
+        self.displaysPurchaseAndRestoreErrors = configuration.displaysPurchaseAndRestoreErrors
+        self.workflowPresentationErrorHandler = configuration.workflowPresentationErrorHandler
+        self._presentationBridge = .init(initialValue: configuration.presentationBridge)
+        self.checkpointGateController = configuration.checkpointGateController
 
         self.initializationError = Self.checkForConfigurationConsistency(purchaseHandler: configuration.purchaseHandler)
     }
@@ -227,12 +294,12 @@ public struct PaywallView: View {
     private static func checkForConfigurationConsistency(purchaseHandler: PurchaseHandler) -> NSError? {
         switch purchaseHandler.purchasesAreCompletedBy {
         case .myApp:
-            if purchaseHandler.performPurchase == nil || purchaseHandler.performRestore == nil {
+            if purchaseHandler.performPurchaseWithContext == nil || purchaseHandler.performRestore == nil {
                 let missingBlocks: String
-                if purchaseHandler.performPurchase == nil && purchaseHandler.performRestore == nil {
-                    missingBlocks = "performPurchase and performRestore are"
-                } else if purchaseHandler.performPurchase == nil {
-                    missingBlocks = "performPurchase is"
+                if purchaseHandler.performPurchaseWithContext == nil && purchaseHandler.performRestore == nil {
+                    missingBlocks = "performPurchaseWithContext and performRestore are"
+                } else if purchaseHandler.performPurchaseWithContext == nil {
+                    missingBlocks = "performPurchaseWithContext is"
                 } else {
                     missingBlocks = "performRestore is"
                 }
@@ -245,7 +312,7 @@ public struct PaywallView: View {
                 return error
             }
         case .revenueCat:
-            if purchaseHandler.performPurchase != nil || purchaseHandler.performRestore != nil {
+            if purchaseHandler.performPurchaseWithContext != nil || purchaseHandler.performRestore != nil {
                 Logger.warning(PaywallError.purchaseAndRestoreDefinedForRevenueCat)
             }
         }
@@ -256,6 +323,7 @@ public struct PaywallView: View {
     // swiftlint:disable:next missing_docs
     public var body: some View {
         self.content
+            .environment(\.asyncButtonDisplaysErrors, self.displaysPurchaseAndRestoreErrors)
             .displayError(self.$error) {
                 guard let onRequestedDismissal = self.onRequestedDismissal else {
                     self.dismiss()
@@ -266,6 +334,26 @@ public struct PaywallView: View {
             // If the parent view uses refreshable, it can be inherited by the paywall view
             // and pulling down in the paywall would execute the parent's refreshable action
             .refreshableDisabled()
+            .modifier(PaywallURLEventsModifier(purchaseHandler: self.purchaseHandler))
+            .modifier(PaywallFlowEventsModifier(purchaseHandler: self.purchaseHandler))
+            // Publish outside SDK-owned navigation, which consumes preferences from its content.
+            .preference(key: PurchaseInProgressPreferenceKey.self,
+                        value: self.purchaseHandler.packageBeingPurchased)
+            .preference(key: PurchasedResultPreferenceKey.self,
+                        value: .init(
+                            data: self.purchaseHandler.sessionPurchaseResult,
+                            diffKey: self.purchaseHandler.sessionPurchaseResult == .cancelled ?
+                            self.purchaseHandler.consecutiveCancellationRequestID : nil
+                        ))
+            .preference(key: RestoredCustomerInfoPreferenceKey.self,
+                        value: self.purchaseHandler.restoredCustomerInfo)
+            .preference(key: RestoreInProgressPreferenceKey.self,
+                        value: self.purchaseHandler.restoreInProgress)
+            .preference(key: PurchaseErrorPreferenceKey.self,
+                        value: self.purchaseHandler.purchaseError as NSError?)
+            .preference(key: RestoreErrorPreferenceKey.self,
+                        value: self.purchaseHandler.restoreError as NSError?)
+            .modifier(PresentationContextModifier(purchaseHandler: self.purchaseHandler))
     }
 
     @MainActor
@@ -275,11 +363,9 @@ public struct PaywallView: View {
             if let error = self.initializationError {
                 DebugErrorView(error.localizedDescription, releaseBehavior: .fatalError)
             } else if self.introEligibility.isConfigured, self.purchaseHandler.isConfigured {
-                if let offering = self.offering, let customerInfo = self.customerInfo {
+                if let offering = self.offering {
                     self.paywallView(for: offering,
                                      workflowContext: self.workflowContext,
-                                     useDraftPaywall: self.useDraftPaywall,
-                                     activelySubscribedProductIdentifiers: customerInfo.activeSubscriptions,
                                      fonts: self.fonts,
                                      checker: self.introEligibility,
                                      purchaseHandler: self.purchaseHandler)
@@ -301,15 +387,9 @@ public struct PaywallView: View {
                                     throw PaywallError.purchasesNotConfigured
                                 }
 
-                                if self.offering == nil {
-                                    let paywallData = try await self.loadPaywallData()
-                                    self.offering = paywallData.offering
-                                    self.workflowContext = paywallData.workflowContext
-                                }
-
-                                if self.customerInfo == nil {
-                                    self.customerInfo = try await Purchases.shared.customerInfo()
-                                }
+                                let paywallData = try await self.loadPaywallData()
+                                self.offering = paywallData.offering
+                                self.workflowContext = paywallData.workflowContext
                             } catch let error as NSError {
                                 self.error = error
                             }
@@ -322,7 +402,7 @@ public struct PaywallView: View {
     }
 
     func showZeroDecimalPlacePrices(countries: [String]?) -> Bool {
-        if Purchases.isConfigured, let countries, let currentCountry = Purchases.shared.storeFrontCountryCode {
+        if let countries, let currentCountry = purchaseHandler.configuredStoreEnvironment.storeFrontCountryCode {
             return countries.contains(currentCountry)
         } else {
             return false
@@ -338,21 +418,16 @@ public struct PaywallView: View {
 //    }
 
     @ViewBuilder
-    // swiftlint:disable:next function_body_length function_parameter_count
+    // swiftlint:disable:next function_body_length
     private func paywallView(
         for offering: Offering,
         workflowContext: WorkflowContext?,
-        useDraftPaywall: Bool,
-        activelySubscribedProductIdentifiers: Set<String>,
         fonts: PaywallFontProvider,
         checker: TrialOrIntroEligibilityChecker,
         purchaseHandler: PurchaseHandler
     ) -> some View {
 
-        let selectedPaywallComponents = useDraftPaywall
-            ? offering.draftPaywallComponents
-            : offering.internalPaywallComponents
-        if let paywallComponents = selectedPaywallComponents {
+        if let paywallComponents = offering.internalPaywallComponents {
             // For V2 paywalls, prefer zeroDecimalPlaceCountries from paywallComponents
             let zeroDecimalPlaceCountries = paywallComponents.data.zeroDecimalPlaceCountries
             let showZeroDecimalPlacePrices = self.showZeroDecimalPlacePrices(
@@ -371,7 +446,6 @@ public struct PaywallView: View {
             case .footer, .condensedFooter:
                 LoadedOfferingPaywallView(
                     offering: offering,
-                    activelySubscribedProductIdentifiers: activelySubscribedProductIdentifiers,
                     paywall: paywall,
                     template: PaywallData.defaultTemplate,
                     mode: self.mode,
@@ -382,6 +456,9 @@ public struct PaywallView: View {
                     locale: purchaseHandler.preferredLocaleOverride ?? .current,
                     showZeroDecimalPlacePrices: showZeroDecimalPlacePrices
                 )
+                .modifier(DisplayedOfferingRegistrationModifier(
+                    bridge: self.presentationBridge, offering: { self.offering }
+                ))
             #endif
             // Show the actually V2 paywall for full screen
             case .fullScreen:
@@ -393,8 +470,14 @@ public struct PaywallView: View {
                         showZeroDecimalPlacePrices: showZeroDecimalPlacePrices,
                         displayCloseButton: self.displayCloseButton,
                         promoOfferCache: self.promoOfferCache,
-                        onDismiss: self.dismissRequested
+                        onDismiss: self.dismissRequested,
+                        presentationBridge: self.presentationBridge,
+                        onPresentationError: self.workflowPresentationErrorHandler,
+                        checkpointGateController: self.checkpointGateController
                     )
+                    .modifier(NativePaywallNavigationModifier(
+                        paywallComponents: paywallComponents, workflowContext: workflowContext
+                    ))
                 } else {
                     PaywallsV2View(
                         paywallComponents: paywallComponents,
@@ -408,6 +491,12 @@ public struct PaywallView: View {
                         colorScheme: colorScheme,
                         promoOfferCache: self.promoOfferCache
                     )
+                    .modifier(DisplayedOfferingRegistrationModifier(
+                        bridge: self.presentationBridge, offering: { self.offering }
+                    ))
+                    .modifier(NativePaywallNavigationModifier(
+                        paywallComponents: paywallComponents, workflowContext: workflowContext
+                    ))
                 }
             }
         } else {
@@ -421,7 +510,6 @@ public struct PaywallView: View {
 
             LoadedOfferingPaywallView(
                 offering: offering,
-                activelySubscribedProductIdentifiers: activelySubscribedProductIdentifiers,
                 paywall: paywall,
                 template: template,
                 mode: self.mode,
@@ -433,6 +521,9 @@ public struct PaywallView: View {
                 showZeroDecimalPlacePrices: showZeroDecimalPlacePrices,
                 error: error
             )
+            .modifier(DisplayedOfferingRegistrationModifier(
+                bridge: self.presentationBridge, offering: { self.offering }
+            ))
         }
     }
 
@@ -445,14 +536,6 @@ public struct PaywallView: View {
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 @available(tvOS, unavailable)
 private extension PaywallView {
-
-    static func loadCachedCustomerInfoIfPossible() -> CustomerInfo? {
-        if Purchases.isConfigured {
-            return Purchases.shared.cachedCustomerInfo
-        } else {
-            return nil
-        }
-    }
 
     func loadPaywallData() async throws -> PurchaseHandler.ResolvedPaywallViewData {
         return try await self.purchaseHandler.resolvePaywallViewData(for: self.contentToDisplay)
@@ -467,21 +550,45 @@ private extension PaywallView {
     }
 
     func failedToLoadFont(_ fontConfig: UIConfig.FontsConfig) {
-        if Purchases.isConfigured {
-            Purchases.shared.failedToLoadFontWithConfig(fontConfig)
-        }
+        purchaseHandler.failedToLoadFont(fontConfig)
     }
 
 }
 
 // MARK: -
 
+/// Exposes this view's current offering through the presentation bridge while it is visible.
+/// Clears only this view's registration when it disappears.
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+@available(tvOS, unavailable)
+struct DisplayedOfferingRegistrationModifier: ViewModifier {
+
+    private let bridge: PaywallPresentationBridge
+    private let offering: @MainActor () -> Offering?
+    @State private var registrationID = UUID()
+
+    init(bridge: PaywallPresentationBridge, offering: @escaping @MainActor () -> Offering?) {
+        self.bridge = bridge
+        self.offering = offering
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                self.bridge.paywallDidAppear(id: self.registrationID, offering: self.offering)
+            }
+            .onDisappear {
+                self.bridge.paywallDidDisappear(id: self.registrationID)
+            }
+    }
+
+}
+
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 @available(tvOS, unavailable)
 struct LoadedOfferingPaywallView: View {
 
     private let offering: Offering
-    private let activelySubscribedProductIdentifiers: Set<String>
     private let paywall: PaywallData
     private let template: PaywallTemplate
     private let mode: PaywallViewMode
@@ -500,6 +607,9 @@ struct LoadedOfferingPaywallView: View {
     @Environment(\.onRequestedDismissal)
     private var onRequestedDismissal: (() -> Void)?
 
+    @Environment(\.paywallInteractionNotifier)
+    private var paywallInteractionNotifier
+
     @Environment(\.colorScheme)
     private var colorScheme
 
@@ -514,7 +624,6 @@ struct LoadedOfferingPaywallView: View {
 
     init(
         offering: Offering,
-        activelySubscribedProductIdentifiers: Set<String>,
         paywall: PaywallData,
         template: PaywallTemplate,
         mode: PaywallViewMode,
@@ -527,7 +636,6 @@ struct LoadedOfferingPaywallView: View {
         error: Offering.PaywallValidationError? = nil
     ) {
         self.offering = offering
-        self.activelySubscribedProductIdentifiers = activelySubscribedProductIdentifiers
         self.paywall = paywall
         self.template = template
         self.mode = mode
@@ -550,7 +658,7 @@ struct LoadedOfferingPaywallView: View {
             .preference(key: PurchasedResultPreferenceKey.self,
                         value: .init(
                             data: self.purchaseHandler.sessionPurchaseResult,
-                            diffKey: (self.purchaseHandler.sessionPurchaseResult?.userCancelled == true) ?
+                            diffKey: self.purchaseHandler.sessionPurchaseResult == .cancelled ?
                             self.purchaseHandler.consecutiveCancellationRequestID : nil
                         ))
             .preference(key: RestoredCustomerInfoPreferenceKey.self,
@@ -589,7 +697,6 @@ struct LoadedOfferingPaywallView: View {
     private var content: some View {
         let configuration = self.paywall.configuration(
             for: self.offering,
-            activelySubscribedProductIdentifiers: self.activelySubscribedProductIdentifiers,
             template: self.template,
             mode: self.mode,
             fonts: self.fonts,
@@ -602,7 +709,8 @@ struct LoadedOfferingPaywallView: View {
             .environmentObject(self.introEligibility)
             .environment(
                 \.componentInteractionLogger,
-                self.purchaseHandler.componentInteractionLogger(sessionID: self.paywallSessionID)
+                self.purchaseHandler.componentInteractionLogger(sessionID: self.paywallSessionID,
+                                                                onInteraction: self.paywallInteractionNotifier)
             )
             .environmentObject(self.purchaseHandler)
             .disabled(self.purchaseHandler.actionInProgress)
@@ -767,7 +875,6 @@ struct PaywallView_Previews: PreviewProvider {
                 PaywallView(
                     configuration: .init(
                         offering: offering,
-                        customerInfo: TestData.customerInfo,
                         mode: mode,
                         introEligibility: PreviewHelpers.introEligibilityChecker,
                         purchaseHandler: PreviewHelpers.purchaseHandler
@@ -821,7 +928,6 @@ struct PaywallLocalizationPreviews: PreviewProvider {
         PaywallView(
             configuration: .init(
                 offering: offering,
-                customerInfo: TestData.customerInfo,
                 mode: .fullScreen,
                 introEligibility: PreviewHelpers.introEligibilityChecker,
                 purchaseHandler: .mock(preferredLocaleOverride: locale)

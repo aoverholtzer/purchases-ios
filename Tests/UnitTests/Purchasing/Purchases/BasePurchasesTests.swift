@@ -15,7 +15,7 @@ import Nimble
 import StoreKit
 import XCTest
 
-@testable import RevenueCat
+@_spi(Internal) @testable import RevenueCat
 
 class BasePurchasesTests: TestCase {
 
@@ -63,6 +63,7 @@ class BasePurchasesTests: TestCase {
         self.mockOperationDispatcher = MockOperationDispatcher()
         self.mockReceiptParser = MockReceiptParser()
         self.identityManager = MockIdentityManager(mockAppUserID: Self.appUserID, mockDeviceCache: self.deviceCache)
+        self.tokenManager = MockTokenManager()
         self.mockIntroEligibilityCalculator = MockIntroEligibilityCalculator(productsManager: self.mockProductsManager,
                                                                              receiptParser: self.mockReceiptParser)
         let platformInfo = Purchases.PlatformInfo(flavor: "iOS", version: "4.4.0")
@@ -76,10 +77,11 @@ class BasePurchasesTests: TestCase {
 
         let httpClient = MockHTTPClient(systemInfo: self.systemInfo,
                                         eTagManager: MockETagManager(),
+                                        tokenManager: MockTokenManager(),
                                         diagnosticsTracker: self.diagnosticsTracker)
         let config = BackendConfiguration(httpClient: httpClient,
                                           operationDispatcher: self.mockOperationDispatcher,
-                                          operationQueue: MockBackend.QueueProvider.createBackendQueue(),
+                                          operationQueue: MockBackend.QueueProvider.createQueue(for: .default),
                                           diagnosticsQueue: MockBackend.QueueProvider.createDiagnosticsQueue(),
                                           systemInfo: self.systemInfo,
                                           offlineCustomerInfoCreator: MockOfflineCustomerInfoCreator(),
@@ -92,7 +94,8 @@ class BasePurchasesTests: TestCase {
             deviceCache: self.deviceCache,
             operationDispatcher: self.mockOperationDispatcher,
             attributionFetcher: self.attributionFetcher,
-            attributionDataMigrator: AttributionDataMigrator()
+            attributionDataMigrator: AttributionDataMigrator(),
+            deviceIdentifierCollectionMode: .automatic
         )
         self.attributionPoster = AttributionPoster(deviceCache: self.deviceCache,
                                                    currentUserProvider: self.identityManager,
@@ -113,6 +116,7 @@ class BasePurchasesTests: TestCase {
                                                        transactionFetcher: self.mockTransactionFetcher,
                                                        transactionPoster: self.transactionPoster,
                                                        systemInfo: self.systemInfo)
+        self.customerInfoManager.currentUserProvider = self.identityManager
         self.mockOfferingsManager = MockOfferingsManager(deviceCache: self.deviceCache,
                                                          operationDispatcher: self.mockOperationDispatcher,
                                                          systemInfo: self.systemInfo,
@@ -130,6 +134,7 @@ class BasePurchasesTests: TestCase {
         self.mockStoreMessagesHelper = .init()
         self.mockWinBackOfferEligibilityCalculator = MockWinBackOfferEligibilityCalculator()
         self.mockVirtualCurrencyManager = MockVirtualCurrencyManager()
+        self.storeKit2ProductPurchaser = StoreKit2ProductPurchaser(systemInfo: self.systemInfo)
         self.mockRemoteConfigManager = MockRemoteConfigManager()
         self.webPurchaseRedemptionHelper = .init(backend: self.backend,
                                                  identityManager: self.identityManager,
@@ -177,6 +182,7 @@ class BasePurchasesTests: TestCase {
     var subscriberAttributesManager: MockSubscriberAttributesManager!
     var attribution: Attribution!
     var identityManager: MockIdentityManager!
+    var tokenManager: MockTokenManager!
     var clock: TestClock!
     var systemInfo: MockSystemInfo!
     var mockOperationDispatcher: MockOperationDispatcher!
@@ -192,12 +198,14 @@ class BasePurchasesTests: TestCase {
     var mockPurchasedProductsFetcher: MockPurchasedProductsFetcher!
     var mockTransactionFetcher: MockStoreKit2TransactionFetcher!
     var purchasesOrchestrator: PurchasesOrchestrator!
+    var groupEligibilityCache: SubscriptionGroupIntroEligibilityCache!
     var trialOrIntroPriceEligibilityChecker: MockTrialOrIntroPriceEligibilityChecker!
     var cachingTrialOrIntroPriceEligibilityChecker: MockCachingTrialOrIntroPriceEligibilityChecker!
     var mockManageSubsHelper: MockManageSubscriptionsHelper!
     var mockBeginRefundRequestHelper: MockBeginRefundRequestHelper!
     var mockStoreMessagesHelper: MockStoreMessagesHelper!
     var mockWinBackOfferEligibilityCalculator: MockWinBackOfferEligibilityCalculator!
+    var storeKit2ProductPurchaser: StoreKit2ProductPurchaser!
     var webPurchaseRedemptionHelper: WebPurchaseRedemptionHelper!
     var diagnosticsTracker: DiagnosticsTrackerType?
     var mockVirtualCurrencyManager: MockVirtualCurrencyManager!
@@ -272,7 +280,14 @@ class BasePurchasesTests: TestCase {
 
     func initializePurchasesInstance(
         appUserId: String?,
-        withDelegate: Bool = true
+        withDelegate: Bool = true,
+        checkpointResolver: CheckpointWorkflowResolver = DisabledCheckpointWorkflowResolver(),
+        dateProvider: DateProvider = DateProvider(),
+        webBundleEventBus: WebBundleEventBus = .shared,
+        paywallCache: PaywallCacheWarmingType? = nil,
+        sdkSettingsConfigProvider: SDKSettingsConfigProviderType? = nil,
+        subscriberDimensionsConfigProvider: SubscriberDimensionsConfigProviderType? = nil,
+        currentConfiguration: Configuration? = nil
     ) {
         self.purchasesOrchestrator = PurchasesOrchestrator(
             productsManager: self.mockProductsManager,
@@ -297,8 +312,12 @@ class BasePurchasesTests: TestCase {
             diagnosticsTracker: self.diagnosticsTracker,
             winBackOfferEligibilityCalculator: self.mockWinBackOfferEligibilityCalculator,
             eventsManager: self.eventsManager,
-            webPurchaseRedemptionHelper: self.webPurchaseRedemptionHelper
+            storeKit2ProductPurchaser: self.storeKit2ProductPurchaser,
+            webPurchaseRedemptionHelper: self.webPurchaseRedemptionHelper,
+            checkpointResolver: checkpointResolver,
+            dateProvider: dateProvider
         )
+        self.groupEligibilityCache = .init()
         self.trialOrIntroPriceEligibilityChecker = MockTrialOrIntroPriceEligibilityChecker(
             systemInfo: self.systemInfo,
             receiptFetcher: self.receiptFetcher,
@@ -307,7 +326,8 @@ class BasePurchasesTests: TestCase {
             currentUserProvider: self.identityManager,
             operationDispatcher: self.mockOperationDispatcher,
             productsManager: self.mockProductsManager,
-            diagnosticsTracker: self.diagnosticsTracker
+            diagnosticsTracker: self.diagnosticsTracker,
+            groupEligibilityCache: self.groupEligibilityCache
         )
         self.cachingTrialOrIntroPriceEligibilityChecker = .init(checker: self.trialOrIntroPriceEligibilityChecker)
         let healthManager = SDKHealthManager(
@@ -336,8 +356,9 @@ class BasePurchasesTests: TestCase {
                                    systemInfo: self.systemInfo,
                                    offeringsFactory: self.offeringsFactory,
                                    deviceCache: self.deviceCache,
-                                   paywallCache: self.paywallCache,
+                                   paywallCache: paywallCache ?? self.paywallCache,
                                    identityManager: self.identityManager,
+                                   tokenManager: self.tokenManager,
                                    subscriberAttributes: self.attribution,
                                    operationDispatcher: self.mockOperationDispatcher,
                                    customerInfoManager: self.customerInfoManager,
@@ -348,10 +369,18 @@ class BasePurchasesTests: TestCase {
                                     workflowsConfigProvider: WorkflowsConfigProvider(
                                         manager: self.mockRemoteConfigManager
                                     ),
-                                    paywallCache: self.paywallCache,
+                                    paywallCache: paywallCache ?? self.paywallCache,
                                     operationDispatcher: self.mockOperationDispatcher
                                    ),
                                    remoteConfigManager: self.mockRemoteConfigManager,
+                                   checkpointsConfigProvider: CheckpointsConfigProvider(
+                                    manager: self.mockRemoteConfigManager
+                                   ),
+                                   sdkSettingsConfigProvider: sdkSettingsConfigProvider ?? SDKSettingsConfigProvider(
+                                    manager: self.mockRemoteConfigManager
+                                   ),
+                                   subscriberDimensionsConfigProvider: subscriberDimensionsConfigProvider
+                                   ?? SubscriberDimensionsConfigProvider(manager: self.mockRemoteConfigManager),
                                    offlineEntitlementsManager: self.mockOfflineEntitlementsManager,
                                    purchasesOrchestrator: self.purchasesOrchestrator,
                                    purchasedProductsFetcher: self.mockPurchasedProductsFetcher,
@@ -361,7 +390,8 @@ class BasePurchasesTests: TestCase {
                                    virtualCurrencyManager: self.mockVirtualCurrencyManager,
                                    healthManager: healthManager,
                                    transactionMetadataSyncHelper: transactionMetadataSyncHelper,
-                                   currentConfiguration: nil)
+                                   currentConfiguration: currentConfiguration,
+                                   webBundleEventBus: webBundleEventBus)
 
         self.purchasesOrchestrator.delegate = self.purchases
 
@@ -447,7 +477,7 @@ extension BasePurchasesTests {
                 return
             }
 
-            completion(.success(.mockContents))
+            completion(.success(.init(contents: .mockContents, rawResponseData: nil)))
         }
 
         var postOfferForSigningCalled = false
@@ -493,24 +523,28 @@ extension BasePurchasesTests {
                          mockAdsAPI: MockAdsAPI) {
             let customer = CustomerAPI(backendConfig: backendConfig, attributionFetcher: attributionFetcher)
             let identity = IdentityAPI(backendConfig: backendConfig)
+            let token = TokenAPI(backendConfig: backendConfig)
             let offerings = OfferingsAPI(backendConfig: backendConfig)
-            let webBilling = WebBillingAPI(backendConfig: backendConfig)
+            let webBilling = MockWebBillingAPI(lanes: BackendLanes(configuration: backendConfig))
             let offlineEntitlements = OfflineEntitlementsAPI(backendConfig: backendConfig)
             let internalAPI = InternalAPI(backendConfig: backendConfig)
             let customerCenterConfig = CustomerCenterConfigAPI(backendConfig: backendConfig)
             let redeemWebPurchaseAPI = RedeemWebPurchaseAPI(backendConfig: backendConfig)
+            let externalPurchaseTokenAPI = ExternalPurchaseTokenAPI(backendConfig: backendConfig)
             let virtualCurrenciesAPI = VirtualCurrenciesAPI(backendConfig: backendConfig)
             let remoteConfigAPI = RemoteConfigAPI(backendConfig: backendConfig)
 
-            self.init(backendConfig: backendConfig,
+            self.init(lanes: BackendLanes(configuration: backendConfig),
                       customerAPI: customer,
                       identityAPI: identity,
+                      tokenAPI: token,
                       offeringsAPI: offerings,
                       webBillingAPI: webBilling,
                       offlineEntitlements: offlineEntitlements,
                       internalAPI: internalAPI,
                       customerCenterConfig: customerCenterConfig,
                       redeemWebPurchaseAPI: redeemWebPurchaseAPI,
+                      externalPurchaseTokenAPI: externalPurchaseTokenAPI,
                       virtualCurrenciesAPI: virtualCurrenciesAPI,
                       adsAPI: mockAdsAPI,
                       remoteConfigAPI: remoteConfigAPI)
@@ -576,6 +610,7 @@ extension BasePurchasesTests {
         var postedObserverMode: Bool?
         var postedInitiationSource: PostReceiptSource.InitiationSource?
         var postReceiptResult: Result<CustomerInfo, BackendError>?
+        var onPostReceipt: (() -> Void)?
         var postedAssociatedTransactionIds: [String?] = []
 
         override func post(receipt: EncodedAppleReceipt,
@@ -614,6 +649,7 @@ extension BasePurchasesTests {
             self.postedObserverMode = observerMode
             self.postedInitiationSource = postReceiptSource.initiationSource
 
+            self.onPostReceipt?()
             completion(self.postReceiptResult ?? .failure(.missingAppUserID()))
         }
 
@@ -679,8 +715,6 @@ final class MockRemoteConfigManager: RemoteConfigManagerType {
         let isAppBackgrounded: Bool
     }
 
-    var isDisabled = false
-    var onRemoteConfigDisabled: (() -> Void)?
     var onConfigGenerationRead: (() -> Void)?
     var configGeneration: Int {
         get {
@@ -692,9 +726,11 @@ final class MockRemoteConfigManager: RemoteConfigManagerType {
         }
     }
     private var configGenerationStorage = 0
+    var stubbedHasCommittedConfig = true
 
     private(set) var invokedRefreshRemoteConfigCount = 0
     private(set) var invokedRefreshRemoteConfigIfStaleCount = 0
+    private(set) var invokedCommittedTopicAfterInFlightRefreshCount = 0
     private(set) var invokedClearCacheCount = 0
     private(set) var invokedCloseCount = 0
     private(set) var invokedRefreshRemoteConfigParametersList: [RefreshParameters] = []
@@ -715,8 +751,46 @@ final class MockRemoteConfigManager: RemoteConfigManagerType {
         )
     }
 
+    func hasCommittedConfig() async -> Bool {
+        return self.stubbedHasCommittedConfig
+    }
+
+    func addConfigLifecycleObserver(_ observer: RemoteConfigLifecycleObserver) {}
+
     var stubbedTopics: [RemoteConfigTopic: RemoteConfiguration.ConfigTopic] = [:]
     var stubbedBlobData: [RemoteConfigTopic: [String: Data]] = [:]
+    private let _invokedCachedBlobDataParameters: Atomic<[(topic: RemoteConfigTopic, itemKey: String)]> = .init([])
+    var invokedCachedBlobDataParameters: [(topic: RemoteConfigTopic, itemKey: String)] {
+        return self._invokedCachedBlobDataParameters.value
+    }
+    /// A hold flag and the reads it has held, kept under one lock so a read can't decide to hold
+    /// after `release()` has drained.
+    private struct HeldReads<Read> {
+        var isHolding = false
+        private var reads: [Read] = []
+
+        mutating func holdIfNeeded(_ read: Read) -> Bool {
+            guard self.isHolding else { return false }
+            self.reads.append(read)
+            return true
+        }
+
+        mutating func release() -> [Read] {
+            self.isHolding = false
+            let reads = self.reads
+            self.reads.removeAll()
+            return reads
+        }
+    }
+
+    /// When `true`, cache-only `blobData(for:itemKey:policy:)` suspends until `completeStoredCachedBlobReads()` is
+    /// called, allowing tests to advance the config generation while a prewarm is in flight.
+    var shouldStoreCachedBlobDataCompletion: Bool {
+        get { return self._heldCachedBlobReads.value.isHolding }
+        set { self._heldCachedBlobReads.modify { $0.isHolding = newValue } }
+    }
+    private typealias StoredCachedBlobRead = (data: Data?, continuation: CheckedContinuation<Data?, Never>)
+    private let _heldCachedBlobReads: Atomic<HeldReads<StoredCachedBlobRead>> = .init(.init())
     // Atomic because UiConfigProvider now fetches its parts concurrently, so this can be appended to
     // from multiple tasks at once.
     private let _invokedBlobDataParameters: Atomic<[(topic: RemoteConfigTopic, itemKey: String)]> = .init([])
@@ -733,43 +807,86 @@ final class MockRemoteConfigManager: RemoteConfigManagerType {
     var invokedTopicCount: Int { return self._invokedTopicCount.value }
     /// When `true`, `topic(_:)` suspends until `completeStoredTopic()` resumes every stored
     /// waiter (there can be several: e.g. a gated delivery plus a background refresh).
-    var shouldStoreTopicCompletion = false
+    var shouldStoreTopicCompletion: Bool {
+        get { return self._heldTopicReads.value.isHolding }
+        set { self._heldTopicReads.modify { $0.isHolding = newValue } }
+    }
     /// Restricts held topic reads when `shouldStoreTopicCompletion` is true. `nil` preserves the
     /// default behavior of holding every topic.
     var storedTopicCompletionTopics: Set<RemoteConfigTopic>?
-    private let _storedTopicContinuations: Atomic<[CheckedContinuation<RemoteConfiguration.ConfigTopic?, Never>]> =
-        .init([])
+    private let _heldTopicReads: Atomic<HeldReads<CheckedContinuation<RemoteConfiguration.ConfigTopic?, Never>>> =
+        .init(.init())
 
-    func topic(_ topic: RemoteConfigTopic) async -> RemoteConfiguration.ConfigTopic? {
+    func topic(_ topic: RemoteConfigTopic, policy: RemoteConfigReadPolicy) async -> RemoteConfiguration.ConfigTopic? {
+        guard policy == .fetchIfNeeded else {
+            return self.stubbedTopics[topic]
+        }
         guard self.shouldStoreTopicCompletion,
               self.storedTopicCompletionTopics?.contains(topic) ?? true else {
             self._invokedTopicCount.modify { $0 += 1 }
             return self.stubbedTopics[topic]
         }
         return await withCheckedContinuation { continuation in
+            let isHeld = self._heldTopicReads.modify { $0.holdIfNeeded(continuation) }
             // Store before incrementing, so a test polling `invokedTopicCount` can never
             // observe readiness before `completeStoredTopic()` has something to resume.
-            self._storedTopicContinuations.modify { $0.append(continuation) }
             self._invokedTopicCount.modify { $0 += 1 }
+            if !isHeld {
+                continuation.resume(returning: self.stubbedTopics[topic])
+            }
         }
+    }
+
+    func blobData(for topic: RemoteConfigTopic, itemKey: String, policy: RemoteConfigReadPolicy) async -> Data? {
+        guard policy == .cachedOnly else { return await self.blobData(for: topic, itemKey: itemKey) }
+        self._invokedCachedBlobDataParameters.modify { $0.append((topic, itemKey)) }
+        guard self.shouldStoreCachedBlobDataCompletion else {
+            return self.stubbedBlobData[topic]?[itemKey]
+        }
+        let data = self.stubbedBlobData[topic]?[itemKey]
+        return await withCheckedContinuation { continuation in
+            // Capture the data before suspension so a test can replace the config and still resume
+            // this older local read.
+            if !self._heldCachedBlobReads.modify({ $0.holdIfNeeded((data, continuation)) }) {
+                continuation.resume(returning: data)
+            }
+        }
+    }
+
+    /// Resumes every held cached-blob read with the bytes that were available when that read started.
+    func completeStoredCachedBlobReads() {
+        for read in self._heldCachedBlobReads.modify({ $0.release() }) {
+            read.continuation.resume(returning: read.data)
+        }
+    }
+
+    var committedTopicAfterInFlightRefreshHandler:
+    ((RemoteConfigTopic) -> RemoteConfiguration.ConfigTopic?)?
+
+    func committedTopicAfterInFlightRefresh(_ topic: RemoteConfigTopic) async
+    -> RemoteConfiguration.ConfigTopic? {
+        self.invokedCommittedTopicAfterInFlightRefreshCount += 1
+        return self.committedTopicAfterInFlightRefreshHandler?(topic) ?? self.stubbedTopics[topic]
     }
 
     /// Resumes every waiter held while `shouldStoreTopicCompletion` was `true`, and stops
     /// holding subsequent calls.
     func completeStoredTopic(with result: RemoteConfiguration.ConfigTopic? = nil) {
-        self.shouldStoreTopicCompletion = false
-        for continuation in self._storedTopicContinuations.getAndSet([]) {
+        for continuation in self._heldTopicReads.modify({ $0.release() }) {
             continuation.resume(returning: result)
         }
     }
 
     /// When `true`, `blobData(for:itemKey:)` suspends until `completeStoredBlobReads()` is
     /// called, so tests can control the timing of a caller resolving blob-backed data.
-    var shouldStoreBlobDataCompletion = false
+    var shouldStoreBlobDataCompletion: Bool {
+        get { return self._heldBlobReads.value.isHolding }
+        set { self._heldBlobReads.modify { $0.isHolding = newValue } }
+    }
     private typealias StoredBlobRead = (
         topic: RemoteConfigTopic, itemKey: String, continuation: CheckedContinuation<Data?, Never>
     )
-    private let _storedBlobReads: Atomic<[StoredBlobRead]> = .init([])
+    private let _heldBlobReads: Atomic<HeldReads<StoredBlobRead>> = .init(.init())
 
     func blobData(for topic: RemoteConfigTopic, itemKey: String) async -> Data? {
         guard self.shouldStoreBlobDataCompletion else {
@@ -778,16 +895,18 @@ final class MockRemoteConfigManager: RemoteConfigManagerType {
         }
         return await withCheckedContinuation { continuation in
             // Store before recording, so a poller can't observe readiness with nothing to resume.
-            self._storedBlobReads.modify { $0.append((topic, itemKey, continuation)) }
+            let isHeld = self._heldBlobReads.modify { $0.holdIfNeeded((topic, itemKey, continuation)) }
             self._invokedBlobDataParameters.modify { $0.append((topic, itemKey)) }
+            if !isHeld {
+                continuation.resume(returning: self.stubbedBlobData[topic]?[itemKey])
+            }
         }
     }
 
     /// Resumes every held blob read with its key's stubbed data and stops holding subsequent
     /// reads, so sequential read chains (like `mergeItemsBlobData`'s loop) run to completion.
     func completeStoredBlobReads() {
-        self.shouldStoreBlobDataCompletion = false
-        for read in self._storedBlobReads.getAndSet([]) {
+        for read in self._heldBlobReads.modify({ $0.release() }) {
             read.continuation.resume(returning: self.stubbedBlobData[read.topic]?[read.itemKey])
         }
     }
@@ -818,7 +937,7 @@ final class MockRemoteConfigManager: RemoteConfigManagerType {
         as type: T.Type
     ) async throws -> T? {
         self._invokedMergeItemsBlobDataParameters.modify { $0.append((topic, itemKeys)) }
-        guard !self.isDisabled, !itemKeys.isEmpty else { return nil }
+        guard !itemKeys.isEmpty else { return nil }
 
         var mergedBlobValues: [String: AnyDecodable] = [:]
         for itemKey in itemKeys.deduplicated() {
@@ -873,6 +992,7 @@ private extension BasePurchasesTests {
         self.attribution = nil
         self.customerInfoManager = nil
         self.identityManager = nil
+        self.tokenManager = nil
         self.mockOfferingsManager = nil
         self.mockOfflineEntitlementsManager = nil
         self.mockPurchasedProductsFetcher = nil

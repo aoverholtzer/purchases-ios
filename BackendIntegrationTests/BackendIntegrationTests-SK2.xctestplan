@@ -63,6 +63,15 @@
   "testTargets" : [
     {
       "skippedTests" : [
+        "AdEventsIntegrationTests",
+        "ATTConsentStatusIntegrationTests",
+        "APISourceOutageStoreKit1IntegrationTests",
+        "APISourceOutageStoreKit2IntegrationTests",
+        "APISourceServerErrorIntegrationTests",
+        "APISourcesExhaustedIntegrationTests",
+        "APISourcesStoreKit1IntegrationTests",
+        "APISourcesStoreKit2IntegrationTests",
+        "BaseAPISourcesIntegrationTests",
         "BaseBackendIntegrationTests",
         "BaseLoadShedderStoreKitIntegrationTests",
         "BaseLoadShedderStoreKitIntegrationTests\/testCanGetOfferings()",
@@ -76,9 +85,14 @@
         "BaseSignatureVerificationIntegrationTests",
         "BaseStoreKitIntegrationTests",
         "BaseStoreKitObserverModeIntegrationTests",
+        "CachedOfferingsUsageIntegrationTest",
         "DisabledSignatureVerificationIntegrationTests",
         "DynamicModeSignatureVerificationIntegrationTests",
+        "EnforcedProductionRemoteConfigIntegrationTests",
         "EnforcedSignatureVerificationIntegrationTests",
+        "EventsManagerIntegrationTests",
+        "FallbackURLSignedBackendStoreKit1IntegrationTests",
+        "FallbackURLUnsignedBackendStoreKit1IntegrationTests",
         "InformationalSignatureVerificationIntegrationTests",
         "LoadShedderSignatureVerificationWithoutHeaderHashIntegrationTests",
         "LoadShedderSignatureVerificationWithoutHeaderHashIntegrationTests\/testCanGetOfferings()",
@@ -111,6 +125,8 @@
         "OfflineWithNoMappingStoreKitIntegrationTests",
         "OtherIntegrationTests",
         "PaywallEventsIntegrationTests",
+        "ProductionRemoteConfigIntegrationTests",
+        "PurchasesFallbackURLBackendStoreKit1IntegrationTests",
         "SignatureVerificationWithoutHeaderHashIntegrationTests",
         "StoreKit1IntegrationTests",
         "StoreKit1ObserverModeIntegrationTests",
@@ -119,7 +135,9 @@
         "StoreKit2JWSObserverModeIntegrationTests",
         "StoreKit2JWSObserverModeWithExistingPurchasesTests",
         "SubscriberAttributesManagerIntegrationTests",
-        "TestCase"
+        "TestCase",
+        "VirtualCurrencyStoreKit1IntegrationTests",
+        "WorkflowComponentsIntegrationTests"
       ],
       "target" : {
         "containerPath" : "container:RevenueCatTests.xcodeproj",

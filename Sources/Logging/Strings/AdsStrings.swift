@@ -19,7 +19,12 @@ enum AdsStrings {
 
     case unknown_reward_kind(rawValue: String)
     case invalid_virtual_currency_payload(code: String?, amount: Int?)
+    case invalid_entitlement_payload(identifier: String?)
     case reward_verification_token_encoding_failed(error: Error)
+    case configured_ad_rewards_empty_ad_unit_id
+    case configured_ad_rewards_unavailable(adUnitID: String)
+    case configured_ad_rewards_invalid_ad_unit(adUnitID: String)
+    case configured_ad_rewards_invalid_blob(error: Error)
 
     case poll_start(transactionID: String, maxAttempts: Int)
     case poll_attempt(attempt: Int, maxAttempts: Int, transactionID: String)
@@ -35,8 +40,7 @@ enum AdsStrings {
     case poll_cancelled(transactionID: String)
     case reward_verification_completed(result: RewardVerificationResult, transactionID: String)
     case reward_verification_virtual_currency_invalidating_cache(transactionID: String)
-    case reward_verification_entitlement_fetching_customer_info(transactionID: String)
-    case reward_verification_entitlement_customer_info_refresh_failed(transactionID: String)
+    case reward_verification_entitlement_caching_customer_info(transactionID: String)
 
 }
 
@@ -50,8 +54,19 @@ extension AdsStrings: LogMessage {
             return "Received an invalid 'virtual_currency' ad reward payload " +
                 "(code: \(code ?? "nil"), amount: \(amount.map(String.init) ?? "nil")); " +
                 "falling back to unsupportedReward."
+        case let .invalid_entitlement_payload(identifier):
+            return "Received an invalid 'entitlement' ad reward payload " +
+                "(identifier: \(identifier ?? "nil")); falling back to unsupportedReward."
         case let .reward_verification_token_encoding_failed(error):
             return "Reward verification token customData encoding failed: \(error)"
+        case .configured_ad_rewards_empty_ad_unit_id:
+            return "Configured ad rewards require a non-empty ad unit identifier."
+        case let .configured_ad_rewards_unavailable(adUnitID):
+            return "Configured ad rewards are unavailable for ad unit '\(adUnitID)'."
+        case let .configured_ad_rewards_invalid_ad_unit(adUnitID):
+            return "Configured ad rewards for ad unit '\(adUnitID)' are malformed."
+        case let .configured_ad_rewards_invalid_blob(error):
+            return "Received an invalid configured ad rewards blob: \(error)"
 
         case let .poll_start(transactionID, maxAttempts):
             return "Reward verification poll start transactionID=\(transactionID) maxAttempts=\(maxAttempts)"
@@ -95,12 +110,8 @@ extension AdsStrings: LogMessage {
         case let .reward_verification_virtual_currency_invalidating_cache(transactionID):
             return "Reward verification granted a virtual currency; invalidating virtual currencies cache " +
                 "transactionID=\(transactionID)"
-        case let .reward_verification_entitlement_fetching_customer_info(transactionID):
-            return "Reward verification granted an entitlement; fetching updated CustomerInfo " +
-                "transactionID=\(transactionID)"
-        case let .reward_verification_entitlement_customer_info_refresh_failed(transactionID):
-            return "Reward verification granted an entitlement but refreshing CustomerInfo failed; " +
-                "reporting the reward as failed (the grant persists server-side and will sync later). " +
+        case let .reward_verification_entitlement_caching_customer_info(transactionID):
+            return "Reward verification granted an entitlement; caching the CustomerInfo from the response " +
                 "transactionID=\(transactionID)"
         }
     }

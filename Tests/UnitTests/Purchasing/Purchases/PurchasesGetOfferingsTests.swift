@@ -15,7 +15,26 @@ import Nimble
 import StoreKit
 import XCTest
 
-@testable import RevenueCat
+@testable @_spi(Experimental) import RevenueCat
+
+private final class HeldEligibilityChecker: TrialOrIntroPriceEligibilityCheckerType {
+
+    let requests: Atomic<[Set<String>]> = .init([])
+    private let completions: Atomic<[ReceiveIntroEligibilityBlock]> = .init([])
+
+    func checkEligibility(productIdentifiers: Set<String>) async -> [String: IntroEligibility] {
+        return await Async.call { completion in
+            self.completions.modify { $0.append(completion) }
+            self.requests.modify { $0.append(productIdentifiers) }
+        }
+    }
+
+    func completeNext() {
+        let completion = self.completions.modify { $0.isEmpty ? nil : $0.removeFirst() }
+        completion?([:])
+    }
+
+}
 
 class PurchasesGetOfferingsTests: BasePurchasesTests {
 
@@ -118,22 +137,6 @@ class PurchasesGetOfferingsTests: BasePurchasesTests {
         expect(self.deviceCache.clearOfferingsCacheTimestampCount) == 0
     }
 
-    func testRemoteConfigDisabledInvalidatesAndRefetchesOfferings() {
-        self.systemInfo.stubbedRemoteConfigEnabled = true
-        self.setupPurchases()
-
-        self.mockOfferingsManager.invokedInvalidateAndReFetchCachedOfferingsIfAppropiate = false
-        self.mockOfferingsManager.invokedInvalidateAndReFetchCachedOfferingsIfAppropiateCount = 0
-        self.mockOfferingsManager.invokedInvalidateAndReFetchCachedOfferingsIfAppropiateParameters = nil
-
-        self.mockRemoteConfigManager.onRemoteConfigDisabled?()
-
-        expect(self.mockOfferingsManager.invokedInvalidateAndReFetchCachedOfferingsIfAppropiate) == true
-        expect(self.mockOfferingsManager.invokedInvalidateAndReFetchCachedOfferingsIfAppropiateCount) == 1
-        expect(self.mockOfferingsManager.invokedInvalidateAndReFetchCachedOfferingsIfAppropiateParameters) ==
-            self.identityManager.currentAppUserID
-    }
-
     func testWarmsUpPaywallsCache() throws {
         try AvailabilityChecks.iOS15APIAvailableOrSkipTest()
 
@@ -176,8 +179,8 @@ class PurchasesGetOfferingsTests: BasePurchasesTests {
         expect(self.paywallCache.invokedWarmUpEligibilityCache).toEventually(beTrue())
         expect(self.paywallCache.invokedWarmUpEligibilityCacheOfferings) == offerings
 
-        expect(self.paywallCache.invokedWarmUpPaywallImagesCache).toEventually(beTrue())
-        expect(self.paywallCache.invokedWarmUpPaywallImagesCacheOfferings) == offerings
+        expect(self.paywallCache.invokedWarmUpPaywallAssetsCache).toEventually(beTrue())
+        expect(self.paywallCache.invokedWarmUpPaywallAssetsCacheOfferings) == offerings
     }
 
     func testGetOfferingsWarmsUpEligibilityCache() throws {
@@ -206,7 +209,189 @@ class PurchasesGetOfferingsTests: BasePurchasesTests {
         expect(self.paywallCache.invokedWarmUpEligibilityCacheOfferings) === offerings
     }
 
+    @MainActor
+    func testEligibilityWarmupDefaultsToUserInitiatedPriority() async throws {
+        try await self.verifyWarmupPriorities(
+            configuration: Configuration.builder(withAPIKey: "test").build(),
+            expectedEligibilityPriority: .userInitiated
+        )
+    }
+
+    @MainActor
+    func testEligibilityWarmupSupportsBackgroundPriority() async throws {
+        try await self.verifyWarmupPriorities(
+            configuration: Configuration.builder(withAPIKey: "test")
+                .with(introEligibilityWarmupPriority: .background).build(),
+            expectedEligibilityPriority: .background
+        )
+    }
+
+    @MainActor
+    func testEligibilityWarmupSupportsUtilityPriority() async throws {
+        try await self.verifyWarmupPriorities(
+            configuration: Configuration.builder(withAPIKey: "test")
+                .with(introEligibilityWarmupPriority: .utility).build(),
+            expectedEligibilityPriority: .utility
+        )
+    }
+
     // MARK: - overridePreferredUILocale
+
+    @available(iOS 15.0, tvOS 15.0, macOS 12.0, watchOS 8.0, *)
+    @MainActor
+    func testEligibilityWarmupBarrierWaitsForBothStagesButNotCacheDeallocation() async throws {
+        try AvailabilityChecks.iOS15APIAvailableOrSkipTest()
+        let checker = HeldEligibilityChecker()
+        let cache = PaywallCacheWarming(introEligibiltyChecker: checker)
+        let warmups = EligibilityWarmupTracker()
+        warmups.install()
+        defer { warmups.uninstall() }
+        let offerings = ["current", "remaining"].map { identifier in
+            Offering(
+                identifier: identifier,
+                serverDescription: identifier,
+                paywall: nil,
+                availablePackages: [.init(
+                    identifier: "$rc_monthly",
+                    packageType: .monthly,
+                    storeProduct: StoreProduct(sk1Product: MockSK1Product(mockProductIdentifier: identifier)),
+                    offeringIdentifier: identifier,
+                    webCheckoutUrl: nil
+                )],
+                webCheckoutUrl: nil
+            )
+        }
+        self.systemInfo.stubbedIsApplicationBackgrounded = true
+        self.initializePurchasesInstance(appUserId: "test", paywallCache: cache)
+        self.mockOperationDispatcher.forwardToOriginalDispatchOnWorkerThread = true
+        self.mockOfferingsManager.stubbedOfferingsCompletionResult = .success(.init(
+            offerings: Dictionary(uniqueKeysWithValues: offerings.map { ($0.identifier, $0) }),
+            currentOfferingID: "current",
+            placements: nil,
+            targeting: nil,
+            contents: .mockContents,
+            loadedFromDiskCache: false
+        ))
+
+        _ = try await self.purchases.offerings()
+        let barrierStarted: Atomic<Bool> = false
+        let barrierFinished: Atomic<Bool> = false
+        let barrier = Task { @MainActor in
+            barrierStarted.value = true
+            try await warmups.waitForCompletion(timeout: .seconds(2))
+            barrierFinished.value = true
+        }
+        await expect { checker.requests.value }.toEventually(equal([["current"]]))
+        weak var observedPurchases = self.purchases
+        Purchases.clearSingleton()
+        self.purchases = nil
+
+        await expect { observedPurchases == nil }.toEventually(beTrue())
+        expect(warmups.pendingCount) == 1
+        await expect { barrierStarted.value }.toEventually(beTrue())
+        expect(barrierFinished.value) == false
+        checker.completeNext()
+
+        await expect { checker.requests.value }.toEventually(equal([["current"], ["remaining"]]))
+        expect(warmups.pendingCount) == 1
+        expect(barrierFinished.value) == false
+        checker.completeNext()
+        try await barrier.value
+        expect(barrierFinished.value) == true
+        expect(warmups.pendingCount) == 0
+        withExtendedLifetime(cache) {}
+    }
+
+    @MainActor
+    func testEligibilityWarmupBarrierFailsWhenWorkRemains() async throws {
+        let warmups = EligibilityWarmupTracker()
+        let finish = warmups.start()
+        defer { finish() }
+        var threw = false
+        let assertions = await gatherExpectations(silently: true) {
+            do {
+                try await warmups.waitForCompletion(timeout: .milliseconds(10))
+            } catch {
+                threw = true
+            }
+        }
+
+        expect(threw) == true
+        expect(warmups.pendingCount) == 1
+        let failure = try XCTUnwrap(assertions.onlyElement)
+        expect(failure.success) == false
+        expect(failure.message.stringValue).to(contain("1 operations remain"))
+    }
+
+    @MainActor
+    func testEligibilityWarmupIsTrackedBeforeWorkerStarts() async throws {
+        try AvailabilityChecks.iOS15APIAvailableOrSkipTest()
+        self.systemInfo.stubbedIsApplicationBackgrounded = true
+        self.setupPurchases()
+        self.mockOperationDispatcher.shouldInvokeDispatchOnWorkerThreadBlock = false
+        self.mockOfferingsManager.stubbedOfferingsCompletionResult = .success(try XCTUnwrap(
+            self.offeringsFactory.createOfferings(from: [:], contents: .mockContents, loadedFromDiskCache: false)
+        ))
+        let warmups = EligibilityWarmupTracker()
+        warmups.install()
+        defer { warmups.uninstall() }
+
+        _ = try await self.purchases.offerings()
+
+        expect(self.paywallCache.invokedWarmUpEligibilityCache) == false
+        expect(warmups.pendingCount) == 1
+        for block in self.mockOperationDispatcher.dispatchedAsyncWorkerThreadBlocks {
+            await block()
+        }
+        try await warmups.waitForCompletion(timeout: .seconds(2))
+        expect(self.paywallCache.invokedWarmUpEligibilityCache) == true
+        expect(warmups.pendingCount) == 0
+    }
+
+    @MainActor
+    func testEligibilityWarmupBarrierIncludesReplacementInstances() async throws {
+        let warmups = EligibilityWarmupTracker()
+        warmups.install()
+        defer { warmups.uninstall() }
+        let originalFinished = try XCTUnwrap(Purchases.eligibilityCacheWarmupStarted.value)()
+        let replacementFinished = try XCTUnwrap(Purchases.eligibilityCacheWarmupStarted.value)()
+        let finished: Atomic<Bool> = false
+        let barrier = Task { @MainActor in
+            try await warmups.waitForCompletion(timeout: .seconds(2))
+            finished.value = true
+        }
+
+        expect(warmups.pendingCount) == 2
+        originalFinished()
+        expect(warmups.pendingCount) == 1
+        expect(finished.value) == false
+        replacementFinished()
+        try await barrier.value
+        expect(finished.value) == true
+    }
+
+    @MainActor
+    func testEligibilityWarmupBarrierAwaitsBackgroundTask() async throws {
+        let warmups = EligibilityWarmupTracker()
+        warmups.install()
+        defer { warmups.uninstall() }
+        let finish = warmups.start()
+        let released: Atomic<Bool> = false
+        let priority: Atomic<TaskPriority> = .init(.background)
+        defer { released.value = true }
+        let task = OperationDispatcher().dispatchOnWorkerThread {
+            defer { finish() }
+            while Task.currentPriority < .userInitiated && !released.value {
+                try? await Task.sleep(nanoseconds: 1_000_000)
+            }
+            priority.value = Task.currentPriority
+        }
+        try XCTUnwrap(Purchases.eligibilityCacheWarmupTaskCreated.value)(task)
+
+        try await warmups.waitForCompletion(timeout: .seconds(2))
+        expect(priority.value) >= .userInitiated
+        expect(warmups.pendingCount) == 0
+    }
 
     func testOverridePreferredUILocaleInvalidatesInMemoryCache() {
         self.setupPurchases()
@@ -300,6 +485,29 @@ class PurchasesGetOfferingsTests: BasePurchasesTests {
         self.setupPurchases()
 
         expect(self.mockOfferingsManager.invokedUpdateOfferingsCacheCount).toAlways(equal(0))
+    }
+
+}
+
+private extension PurchasesGetOfferingsTests {
+
+    @MainActor
+    func verifyWarmupPriorities(configuration: Configuration, expectedEligibilityPriority: TaskPriority) async throws {
+        try AvailabilityChecks.iOS15APIAvailableOrSkipTest()
+        self.systemInfo.stubbedIsApplicationBackgrounded = true
+        self.initializePurchasesInstance(appUserId: "test", currentConfiguration: configuration)
+        self.mockOperationDispatcher.forwardToOriginalDispatchOnWorkerThread = true
+        self.mockOfferingsManager.stubbedOfferingsCompletionResult = .success(try XCTUnwrap(
+            self.offeringsFactory.createOfferings(from: [:], contents: .mockContents, loadedFromDiskCache: false)
+        ))
+
+        _ = try await self.purchases.offerings()
+
+        // Poll instead of awaiting the warm-up task, which would donate this test's priority.
+        await expect { self.paywallCache.eligibilityWarmupPriority.value }
+            .toEventually(equal(expectedEligibilityPriority))
+        await expect { self.paywallCache.assetsWarmupPriority.value }.toEventually(equal(.background))
+        await expect { self.paywallCache.fontsWarmupPriority.value }.toEventually(equal(.background))
     }
 
 }

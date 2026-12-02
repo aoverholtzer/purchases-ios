@@ -32,12 +32,15 @@ class BaseBackendTests: TestCase {
     private(set) var webBilling: WebBillingAPI!
     private(set) var offlineEntitlements: OfflineEntitlementsAPI!
     private(set) var identity: IdentityAPI!
+    private(set) var token: TokenAPI!
     private(set) var internalAPI: InternalAPI!
     private(set) var customerCenterConfig: CustomerCenterConfigAPI!
     private(set) var redeemWebPurchaseAPI: RedeemWebPurchaseAPI!
+    private(set) var externalPurchaseTokenAPI: ExternalPurchaseTokenAPI!
     private(set) var virtualCurrenciesAPI: VirtualCurrenciesAPI!
     private(set) var adsAPI: AdsAPI!
     private(set) var remoteConfigAPI: RemoteConfigAPI!
+    private(set) var subscriberDimensionsStore: SubscriberDimensionsStore!
 
     static let apiKey = "asharedsecret"
     static let userID = "user"
@@ -65,6 +68,7 @@ class BaseBackendTests: TestCase {
             apiKey: Self.apiKey,
             responseVerificationMode: self.responseVerificationMode,
             dangerousSettings: dangerousSettings,
+            deviceIdentifierCollectionMode: .automatic,
             isAppBackgrounded: false,
             preferredLocalesProvider: localesProvider
         )
@@ -73,40 +77,51 @@ class BaseBackendTests: TestCase {
         self.mockProductEntitlementMappingFetcher = MockProductEntitlementMappingFetcher()
         self.mockOfflineCustomerInfoCreator = MockOfflineCustomerInfoCreator()
         self.mockPurchasedProductsFetcher = MockPurchasedProductsFetcher()
+        self.subscriberDimensionsStore = SubscriberDimensionsStore(
+            deviceCache: MockDeviceCache(systemInfo: self.systemInfo)
+        )
 
         let attributionFetcher = AttributionFetcher(attributionFactory: MockAttributionTypeFactory(),
                                                     systemInfo: self.systemInfo)
         let backendConfig = BackendConfiguration(
             httpClient: self.httpClient,
             operationDispatcher: self.operationDispatcher,
-            operationQueue: MockBackend.QueueProvider.createBackendQueue(),
+            operationQueue: MockBackend.QueueProvider.createQueue(for: .default),
             diagnosticsQueue: MockBackend.QueueProvider.createDiagnosticsQueue(),
             systemInfo: self.systemInfo,
             offlineCustomerInfoCreator: self.mockOfflineCustomerInfoCreator,
             dateProvider: MockDateProvider(stubbedNow: MockBackend.referenceDate)
         )
 
-        let customer = CustomerAPI(backendConfig: backendConfig, attributionFetcher: attributionFetcher)
+        let customer = CustomerAPI(
+            backendConfig: backendConfig,
+            attributionFetcher: attributionFetcher,
+            subscriberDimensionsStore: self.subscriberDimensionsStore
+        )
         self.identity = IdentityAPI(backendConfig: backendConfig)
+        self.token = TokenAPI(backendConfig: backendConfig)
         self.offerings = OfferingsAPI(backendConfig: backendConfig)
-        self.webBilling = WebBillingAPI(backendConfig: backendConfig)
+        self.webBilling = WebBillingAPI(lanes: BackendLanes(configuration: backendConfig))
         self.offlineEntitlements = OfflineEntitlementsAPI(backendConfig: backendConfig)
         self.internalAPI = InternalAPI(backendConfig: backendConfig)
         self.customerCenterConfig = CustomerCenterConfigAPI(backendConfig: backendConfig)
         self.redeemWebPurchaseAPI = RedeemWebPurchaseAPI(backendConfig: backendConfig)
+        self.externalPurchaseTokenAPI = ExternalPurchaseTokenAPI(backendConfig: backendConfig)
         self.virtualCurrenciesAPI = VirtualCurrenciesAPI(backendConfig: backendConfig)
         self.adsAPI = AdsAPI(backendConfig: backendConfig)
         self.remoteConfigAPI = RemoteConfigAPI(backendConfig: backendConfig)
 
-        self.backend = Backend(backendConfig: backendConfig,
+        self.backend = Backend(lanes: BackendLanes(configuration: backendConfig),
                                customerAPI: customer,
                                identityAPI: self.identity,
+                               tokenAPI: self.token,
                                offeringsAPI: self.offerings,
                                webBillingAPI: self.webBilling,
                                offlineEntitlements: self.offlineEntitlements,
                                internalAPI: self.internalAPI,
                                customerCenterConfig: self.customerCenterConfig,
                                redeemWebPurchaseAPI: self.redeemWebPurchaseAPI,
+                               externalPurchaseTokenAPI: self.externalPurchaseTokenAPI,
                                virtualCurrenciesAPI: self.virtualCurrenciesAPI,
                                adsAPI: self.adsAPI,
                                remoteConfigAPI: self.remoteConfigAPI)
@@ -140,6 +155,7 @@ extension BaseBackendTests {
 
         return MockHTTPClient(systemInfo: self.systemInfo,
                               eTagManager: eTagManager,
+                              tokenManager: MockTokenManager(),
                               diagnosticsTracker: self.diagnosticsTracker,
                               sourceTestFile: file)
     }

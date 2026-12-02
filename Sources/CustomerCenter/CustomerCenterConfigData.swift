@@ -65,6 +65,7 @@ import Foundation
             case tryCheckRestore = "try_check_restore"
             case restorePurchases = "restore_purchases"
             case cancel = "cancel"
+            case resubscribe = "resubscribe"
             case billingCycle = "billing_cycle"
             case currentPrice = "current_price"
             case expired = "expired"
@@ -118,6 +119,7 @@ import Foundation
             case userId = "screen_purchase_history_user_id"
             case purchaseHistory = "screen_purchase_history_title"
             case sharedThroughFamilyMember = "shared_through_family_member"
+            case assignedThroughOrganization = "assigned_through_organization"
             case active = "active"
             case inactive = "inactive"
             case introductoryPrice = "introductory_price"
@@ -144,6 +146,7 @@ import Foundation
             case storePlayStore = "google_play_store"
             case testStore = "test_store"
             case galaxyStore = "galaxy_store"
+            case rokuStore = "roku_store"
             case storeStripe = "stripe"
             case storePromotional = "promotional"
             case storeAmazon = "amazon_store"
@@ -164,6 +167,7 @@ import Foundation
             case expiresOnDateWithoutChanges = "expires_on_date_without_changes"
             case renewsOnDateForPrice = "renews_on_date_for_price"
             case renewsOnDate = "renews_on_date"
+            case renewsOnDateWithLastPaidPrice = "renews_on_date_with_last_paid_price"
             case priceAfterwards = "price_afterwards"
             case freeTrialUntilDate = "free_trial_until_date"
             case priceExpiresOnDateWithoutChanges = "price_expires_on_date_without_changes"
@@ -219,6 +223,8 @@ import Foundation
                     "If you think this is an error, please contact support."
                 case .cancel:
                     return "Cancel"
+                case .resubscribe:
+                    return "Resubscribe"
                 case .billingCycle:
                     return "Billing cycle"
                 case .currentPrice:
@@ -314,6 +320,8 @@ import Foundation
                     return "Purchase History"
                 case .sharedThroughFamilyMember:
                     return "Shared through family member"
+                case .assignedThroughOrganization:
+                    return "Assigned through your organization"
                 case .active:
                     return "Active"
                 case .inactive:
@@ -403,6 +411,8 @@ import Foundation
                     return "Renews on {{ date }} for {{ price }}."
                 case .renewsOnDate:
                     return "Renews on {{ date }}."
+                case .renewsOnDateWithLastPaidPrice:
+                    return "Renews on {{ date }}. Last paid {{ price }}."
                 case .priceAfterwards:
                     return "{{ price }} afterwards."
                 case .freeTrialUntilDate:
@@ -427,6 +437,8 @@ import Foundation
                     return "Purchases"
                 case .testStore:
                     return "Test Store"
+                case .rokuStore:
+                    return "Roku"
                 case .galaxyStore:
                     return "Galaxy Store"
                 case .supportTicketCreate:
@@ -724,7 +736,6 @@ import Foundation
         @_spi(Internal) public let displayPurchaseHistoryLink: Bool
         @_spi(Internal) public let displayUserDetailsSection: Bool
         @_spi(Internal) public let displayVirtualCurrencies: Bool
-        @_spi(Internal) public let shouldWarnCustomersAboutMultipleSubscriptions: Bool
         @_spi(Internal) public let supportTickets: SupportTickets?
 
         @_spi(Internal) public init(
@@ -733,7 +744,6 @@ import Foundation
             displayPurchaseHistoryLink: Bool,
             displayUserDetailsSection: Bool,
             displayVirtualCurrencies: Bool,
-            shouldWarnCustomersAboutMultipleSubscriptions: Bool,
             supportTickets: SupportTickets? = nil
         ) {
             self.email = email
@@ -741,7 +751,6 @@ import Foundation
             self.displayPurchaseHistoryLink = displayPurchaseHistoryLink
             self.displayUserDetailsSection = displayUserDetailsSection
             self.displayVirtualCurrencies = displayVirtualCurrencies
-            self.shouldWarnCustomersAboutMultipleSubscriptions = shouldWarnCustomersAboutMultipleSubscriptions
             self.supportTickets = supportTickets
         }
 
@@ -1045,8 +1054,6 @@ extension CustomerCenterConfigData.Support {
         self.displayPurchaseHistoryLink = response.displayPurchaseHistoryLink ?? false
         self.displayUserDetailsSection = response.displayUserDetailsSection ?? true
         self.displayVirtualCurrencies = response.displayVirtualCurrencies ?? false
-        self.shouldWarnCustomersAboutMultipleSubscriptions = response.shouldWarnCustomersAboutMultipleSubscriptions
-            ?? false
         self.supportTickets = response.supportTickets.map { SupportTickets(from: $0) }
     }
 

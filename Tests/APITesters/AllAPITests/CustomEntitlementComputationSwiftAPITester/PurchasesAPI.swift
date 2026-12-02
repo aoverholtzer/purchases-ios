@@ -12,7 +12,7 @@
 //  Created by Madeline Beyl on 8/25/21.
 
 import Foundation
-import RevenueCat_CustomEntitlementComputation
+@_spi(Experimental) import RevenueCat_CustomEntitlementComputation
 import StoreKit
 
 func checkPurchasesAPI() {
@@ -56,6 +56,7 @@ func checkPurchasesEnums() {
     switch oType! {
     case .purchased,
          .familyShared,
+         .assigned,
          .unknown:
         print(oType!)
     @unknown default:
@@ -213,6 +214,11 @@ private func checkPurchaseParams() {
     }
 
     let _: PurchaseParams = productParamsBuilder.build()
+
+    if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, visionOS 1.0, *) {
+        let _: PurchaseParams = PurchaseParams.Builder(package: pack).with(seats: 3).build()
+        let _: PurchaseParams = PurchaseParams.Builder(product: storeProduct).with(seats: 3).build()
+    }
 }
 
 private func checkAsyncMethods(purchases: Purchases) async {

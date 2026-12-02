@@ -48,6 +48,8 @@
     [a setSolarEngineAccountId: @""];
     [a setSolarEngineVisitorId: nil];
     [a setSolarEngineVisitorId: @""];
+    [a setSingularDeviceID: nil];
+    [a setSingularDeviceID: @""];
     [a setMixpanelDistinctID: nil];
     [a setMixpanelDistinctID: @""];
     [a setFirebaseAppInstanceID: nil];
@@ -81,6 +83,12 @@
     [a setAppstackAttributionParams:nil completion:^(RCOfferings *offerings, NSError *error) {}];
     NSDictionary *appstackDict = @{};
     [a setAppstackAttributionParams:appstackDict completion:^(RCOfferings *offerings, NSError *error) {}];
+
+    NSArray<RCCustomerAttribute *> *attrs = a.attributesForCurrentUser;
+    RCCustomerAttribute *attr = attrs.firstObject;
+    NSString *k = attr.key;
+    NSString *v = attr.value;
+    NSDate *d = attr.lastUpdatedDate;
 }
 
 @end

@@ -14,6 +14,7 @@
 
 import Foundation
 @_spi(Internal) import RevenueCat
+import SwiftUI
 
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 struct VariableHandlerV2 {
@@ -26,7 +27,8 @@ struct VariableHandlerV2 {
     private let functionCompatibilityMap: [String: String]
 
     private let showZeroDecimalPlacePrices: Bool
-    private let discountRelativeToMostExpensivePerMonth: Double?
+    private let discountRelativeToMostExpensivePerMonth: Decimal?
+    private let mostExpensivePricePerMonth: Decimal?
     private let dateProvider: () -> Date
 
     /// Custom variables provided by the SDK at runtime.
@@ -37,7 +39,8 @@ struct VariableHandlerV2 {
     init(
         variableCompatibilityMap: [String: String],
         functionCompatibilityMap: [String: String],
-        discountRelativeToMostExpensivePerMonth: Double?,
+        discountRelativeToMostExpensivePerMonth: Decimal?,
+        mostExpensivePricePerMonth: Decimal? = nil,
         showZeroDecimalPlacePrices: Bool,
         customVariables: [String: CustomVariableValue] = [:],
         defaultCustomVariables: [String: CustomVariableValue] = [:],
@@ -46,6 +49,7 @@ struct VariableHandlerV2 {
         self.variableCompatibilityMap = variableCompatibilityMap
         self.functionCompatibilityMap = functionCompatibilityMap
         self.discountRelativeToMostExpensivePerMonth = discountRelativeToMostExpensivePerMonth
+        self.mostExpensivePricePerMonth = mostExpensivePricePerMonth
         self.showZeroDecimalPlacePrices = showZeroDecimalPlacePrices
         self.customVariables = customVariables
         self.defaultCustomVariables = defaultCustomVariables
@@ -56,21 +60,30 @@ struct VariableHandlerV2 {
         in text: String,
         with package: Package?,
         locale: Locale,
+        priceLocale: Locale? = nil,
+        numberingSystem: String? = nil,
         localizations: [String: String],
         isEligibleForIntroOffer: Bool,
         promoOffer: PromotionalOffer? = nil,
-        countdownTime: CountdownTime? = nil
+        countdownTime: CountdownTime? = nil,
+        spoken: Bool = false
     ) -> String {
         let context = VariablesV2.ProcessContext(
             package: package,
             locale: locale,
+            priceFormatting: .init(
+                locale: (priceLocale ?? locale).withNumberingSystem(numberingSystem),
+                allowsRightToLeftSymbol: locale.swiftUILayoutDirection == .rightToLeft,
+                showZeroDecimalPlacePrices: self.showZeroDecimalPlacePrices
+            ),
             localizations: localizations,
             discountRelativeToMostExpensivePerMonth: self.discountRelativeToMostExpensivePerMonth,
-            showZeroDecimalPlacePrices: self.showZeroDecimalPlacePrices,
+            mostExpensivePricePerMonth: self.mostExpensivePricePerMonth,
             isEligibleForIntroOffer: isEligibleForIntroOffer,
             date: self.dateProvider(),
             promoOffer: promoOffer,
-            countdownTime: countdownTime
+            countdownTime: countdownTime,
+            spoken: spoken
         )
 
         let whisker = Whisker(template: text) { variableRaw, functionRaw in
@@ -89,7 +102,83 @@ struct VariableHandlerV2 {
             return function?.process(processedVariable) ?? processedVariable
         }
 
-        return whisker.render()
+        let rendered = whisker.render()
+
+        guard spoken else {
+            return rendered
+        }
+
+        return Self.expandPeriodAbbreviations(in: rendered, localizations: localizations)
+    }
+
+    /// Both sides come from the paywall's localizations, so expansion stays in its language.
+    /// Long forms as well as abbreviations: `product.period_abbreviated` resolves to the long form
+    /// when spoken, and paywall copy writes "/month" more often than "/mo".
+    private static let periodKeys: [(written: String, spoken: String)] = [
+        ("day_short", "daily"),
+        ("week_short", "weekly"),
+        ("month_short", "monthly"),
+        ("year_short", "yearly"),
+        ("annual_short", "annually"),
+        ("day", "daily"),
+        ("week", "weekly"),
+        ("month", "monthly"),
+        ("year", "yearly"),
+        ("annual", "annually")
+    ]
+
+    /// Rewrites "$5.83/mo" as "$5.83 monthly". Paywall copy types the separator literally
+    /// ("{{ product.price_per_month }}/mo"), which no variable substitution reaches.
+    static func expandPeriodAbbreviations(in text: String, localizations: [String: String]) -> String {
+        let replacements = self.periodKeys.compactMap { keys -> (String, String)? in
+            guard let written = localizations[keys.written], !written.isEmpty,
+                  let spoken = localizations[keys.spoken], !spoken.isEmpty else {
+                return nil
+            }
+
+            return (written, spoken)
+        }
+
+        // A URL path segment can read exactly like an abbreviation ("day" is `day_short` in
+        // English), and rewriting one breaks the link.
+        return Self.outsideURLs(of: text) { segment in
+            // Longest first, so "/month" is taken by the long form and not left to "mo".
+            replacements
+                .sorted { $0.0.count > $1.0.count }
+                .reduce(segment) { partial, replacement in
+                    let (written, spoken) = replacement
+                    // Trailing guard so "/mo" does not match inside a spelled-out "/month".
+                    let pattern = "/\\s*" + NSRegularExpression.escapedPattern(for: written) + "(?![\\p{L}])"
+
+                    return partial.replacingOccurrences(
+                        of: pattern,
+                        with: " " + spoken,
+                        options: [.regularExpression, .caseInsensitive]
+                    )
+                }
+        }
+    }
+
+    private static let urlPattern = "[A-Za-z][A-Za-z0-9+.-]*://[^\\s)]+"
+
+    /// Applies `transform` to everything except the URLs, which are left byte for byte.
+    private static func outsideURLs(of text: String, transform: (String) -> String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: Self.urlPattern) else {
+            return transform(text)
+        }
+
+        let full = text as NSString
+        var result = ""
+        var consumed = 0
+
+        for match in regex.matches(in: text, range: NSRange(location: 0, length: full.length)) {
+            let before = NSRange(location: consumed, length: match.range.location - consumed)
+            result += transform(full.substring(with: before))
+            result += full.substring(with: match.range)
+            consumed = match.range.location + match.range.length
+        }
+
+        return result + transform(full.substring(from: consumed))
     }
 
     /// Process a custom variable, returning the resolved value.
@@ -190,6 +279,7 @@ private enum VariableLocalizationKey: String {
     case annual = "annual"
     case annually = "annually"
     case annualShort = "annual_short"
+    case lifetime = "lifetime"
     case freePrice = "free_price"
     case percent = "percent"
     case numDayZero = "num_day_zero"
@@ -223,7 +313,7 @@ private enum VariableLocalizationKey: String {
 }
 
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
-enum VariablesV2: String {
+enum VariablesV2: String, CaseIterable {
 
     case productCurrencyCode = "product.currency_code"
     case productCurrencySymbol = "product.currency_symbol"
@@ -242,11 +332,17 @@ enum VariablesV2: String {
     case productPeriodInMonths = "product.period_in_months"
     case productPeriodInYears = "product.period_in_years"
     case productPeriodWithUnit = "product.period_with_unit"
+    // These read intro and promo eligibility. `dependsOnOfferEligibility` includes every `product.offer_*` case.
     case productOfferPrice = "product.offer_price"
     case productOfferPricePerDay = "product.offer_price_per_day"
     case productOfferPricePerWeek = "product.offer_price_per_week"
     case productOfferPricePerMonth = "product.offer_price_per_month"
     case productOfferPricePerYear = "product.offer_price_per_year"
+    case productOfferPriceWithZero = "product.offer_price_with_zero"
+    case productOfferPriceWithZeroPerDay = "product.offer_price_with_zero_per_day"
+    case productOfferPriceWithZeroPerWeek = "product.offer_price_with_zero_per_week"
+    case productOfferPriceWithZeroPerMonth = "product.offer_price_with_zero_per_month"
+    case productOfferPriceWithZeroPerYear = "product.offer_price_with_zero_per_year"
     case productOfferPeriod = "product.offer_period"
     case productOfferPeriodAbbreviated = "product.offer_period_abbreviated"
     case productOfferPeriodInDays = "product.offer_period_in_days"
@@ -259,6 +355,13 @@ enum VariablesV2: String {
     case productSecondaryOfferPeriod = "product.secondary_offer_period"
     case productSecondaryOfferPeriodAbbreviated = "product.secondary_offer_period_abbreviated"
     case productRelativeDiscount = "product.relative_discount"
+    case productAbsoluteDiscount = "product.absolute_discount"
+    case productOfferRelativeDiscount = "product.offer_relative_discount"
+    case productOfferAbsoluteDiscount = "product.offer_absolute_discount"
+    case productRelativeDiscountWithOffer = "product.relative_discount_with_offer"
+    case productAbsoluteDiscountWithOffer = "product.absolute_discount_with_offer"
+    case productRelativeDiscountWithOfferFullPeriod = "product.relative_discount_with_offer_full_period"
+    case productAbsoluteDiscountWithOfferFullPeriod = "product.absolute_discount_with_offer_full_period"
     case productStoreProductName = "product.store_product_name"
 
     // Countdown variables
@@ -288,36 +391,47 @@ extension VariablesV2 {
     struct ProcessContext {
         let package: Package?
         let locale: Locale
+        let priceFormatting: PriceFormatting
         let localizations: [String: String]
-        let discountRelativeToMostExpensivePerMonth: Double?
-        let showZeroDecimalPlacePrices: Bool
+        let discountRelativeToMostExpensivePerMonth: Decimal?
+        let mostExpensivePricePerMonth: Decimal?
         let isEligibleForIntroOffer: Bool
         let date: Date
         let promoOffer: PromotionalOffer?
         let countdownTime: CountdownTime?
+        var spoken: Bool = false
+    }
+
+    struct PriceFormatting {
+        let locale: Locale
+        let allowsRightToLeftSymbol: Bool
+        let showZeroDecimalPlacePrices: Bool
     }
 
     struct OfferContext {
         let isEligibleForIntroOffer: Bool
-        let showZeroDecimalPlacePrices: Bool
         let promoOffer: PromotionalOffer?
+        let priceFormatting: PriceFormatting
+
+        var priceLocale: Locale { self.priceFormatting.locale }
     }
 
     // swiftlint:disable:next cyclomatic_complexity function_body_length
     func process(with context: ProcessContext) -> String {
         let package = context.package
         let locale = context.locale
+        let priceFormatting = context.priceFormatting
+        let priceLocale = priceFormatting.locale
         let localizations = context.localizations
         let discountRelativeToMostExpensivePerMonth = context.discountRelativeToMostExpensivePerMonth
-        let showZeroDecimalPlacePrices = context.showZeroDecimalPlacePrices
         let isEligibleForIntroOffer = context.isEligibleForIntroOffer
         let date = context.date
         let promoOffer = context.promoOffer
         let countdownTime = context.countdownTime
         let offerContext = OfferContext(
             isEligibleForIntroOffer: isEligibleForIntroOffer,
-            showZeroDecimalPlacePrices: showZeroDecimalPlacePrices,
-            promoOffer: promoOffer
+            promoOffer: promoOffer,
+            priceFormatting: priceFormatting
         )
         switch self {
         case .productCurrencyCode:
@@ -330,122 +444,211 @@ extension VariablesV2 {
             }
         case .productPeriodly:
             if let package {
-                return self.productPeriodly(package: package, localizations: localizations)
+                return self.productPeriodly(package: package, localizations: localizations, priceLocale: priceLocale)
             }
         case .productPrice:
             if let package {
-                return self.productPrice(package: package, showZeroDecimalPlacePrices: showZeroDecimalPlacePrices)
+                return self.productPrice(
+                    package: package,
+                    priceFormatting: priceFormatting
+                )
             }
         case .productPricePerPeriod:
             if let package {
+                if context.spoken {
+                    return self.productPricePerPeriodSpoken(
+                        package: package,
+                        localizations: localizations,
+                        priceFormatting: priceFormatting
+                    )
+                }
                 return self.productPricePerPeriod(
                     package: package,
                     localizations: localizations,
-                    showZeroDecimalPlacePrices: showZeroDecimalPlacePrices
+                    priceFormatting: priceFormatting
                 )
             }
         case .productPricePerPeriodAbbreviated:
             if let package {
+                if context.spoken {
+                    return self.productPricePerPeriodSpoken(
+                        package: package,
+                        localizations: localizations,
+                        priceFormatting: priceFormatting
+                    )
+                }
                 return self.productPricePerPeriodAbbreviated(
                     package: package,
                     localizations: localizations,
-                    showZeroDecimalPlacePrices: showZeroDecimalPlacePrices
+                    priceFormatting: priceFormatting
                 )
             }
         case .productPricePerDay:
             if let package {
                 return self.productPricePerDay(
                     package: package,
-                    showZeroDecimalPlacePrices: showZeroDecimalPlacePrices
+                    priceFormatting: priceFormatting
                 )
             }
         case .productPricePerWeek:
             if let package {
                 return self.productPricePerWeek(
                     package: package,
-                    showZeroDecimalPlacePrices: showZeroDecimalPlacePrices
+                    priceFormatting: priceFormatting
                 )
             }
         case .productPricePerMonth:
             if let package {
                 return self.productPricePerMonth(
                     package: package,
-                    showZeroDecimalPlacePrices: showZeroDecimalPlacePrices
+                    priceFormatting: priceFormatting
                 )
             }
         case .productPricePerYear:
             if let package {
                 return self.productPricePerYear(
                     package: package,
-                    showZeroDecimalPlacePrices: showZeroDecimalPlacePrices
+                    priceFormatting: priceFormatting
                 )
             }
         case .productPeriod:
             if let package {
-                return self.productPeriod(package: package, localizations: localizations)
+                return self.productPeriod(package: package, localizations: localizations, priceLocale: priceLocale)
             }
         case .productPeriodAbbreviated:
             if let package {
-                return self.productPeriodAbbreviated(package: package, localizations: localizations)
+                if context.spoken {
+                    // The full noun, so a screen reader says "month" and not "mo". Copy that
+                    // supplies its own slash then reads as "/month", which
+                    // `expandPeriodAbbreviations` leaves alone on purpose.
+                    return self.productPeriod(package: package, localizations: localizations, priceLocale: priceLocale)
+                }
+                return self.productPeriodAbbreviated(
+                    package: package,
+                    localizations: localizations,
+                    priceLocale: priceLocale
+                )
             }
         case .productPeriodInDays:
             if let package {
-                return self.productPeriodInDays(package: package)
+                return self.productPeriodInDays(package: package, priceLocale: priceLocale)
             }
         case .productPeriodInWeeks:
             if let package {
-                return self.productPeriodInWeeks(package: package)
+                return self.productPeriodInWeeks(package: package, priceLocale: priceLocale)
             }
         case .productPeriodInMonths:
             if let package {
-                return self.productPeriodInMonths(package: package)
+                return self.productPeriodInMonths(package: package, priceLocale: priceLocale)
             }
         case .productPeriodInYears:
             if let package {
-                return self.productPeriodInYears(package: package)
+                return self.productPeriodInYears(package: package, priceLocale: priceLocale)
             }
         case .productPeriodWithUnit:
             if let package {
-                return self.productPeriodWithUnit(package: package, localizations: localizations)
+                return self.productPeriodWithUnit(
+                    package: package,
+                    localizations: localizations,
+                    priceLocale: priceLocale
+                )
             }
         case .productOfferPrice:
             if let package {
-                return self.productOfferPrice(
+                return self.offerPrice(
                     package: package,
                     localizations: localizations,
-                    offerContext: offerContext
+                    offerContext: offerContext,
+                    freeTrialRendering: .word
                 )
             }
         case .productOfferPricePerDay:
             if let package {
-                return self.productOfferPricePerDay(
+                return self.offerPricePerPeriod(
                     package: package,
                     localizations: localizations,
-                    offerContext: offerContext
+                    offerContext: offerContext,
+                    unit: .day,
+                    freeTrialRendering: .word
                 )
             }
         case .productOfferPricePerWeek:
             if let package {
-                return self.productOfferPricePerWeek(
+                return self.offerPricePerPeriod(
                     package: package,
                     localizations: localizations,
-                    offerContext: offerContext
+                    offerContext: offerContext,
+                    unit: .week,
+                    freeTrialRendering: .word
                 )
             }
         case .productOfferPricePerMonth:
             if let package {
-                return self.productOfferPricePerMonth(
+                return self.offerPricePerPeriod(
                     package: package,
                     localizations: localizations,
-                    offerContext: offerContext
+                    offerContext: offerContext,
+                    unit: .month,
+                    freeTrialRendering: .word
                 )
             }
         case .productOfferPricePerYear:
             if let package {
-                return self.productOfferPricePerYear(
+                return self.offerPricePerPeriod(
                     package: package,
                     localizations: localizations,
-                    offerContext: offerContext
+                    offerContext: offerContext,
+                    unit: .year,
+                    freeTrialRendering: .word
+                )
+            }
+        case .productOfferPriceWithZero:
+            if let package {
+                return self.offerPrice(
+                    package: package,
+                    localizations: localizations,
+                    offerContext: offerContext,
+                    freeTrialRendering: .amount
+                )
+            }
+        case .productOfferPriceWithZeroPerDay:
+            if let package {
+                return self.offerPricePerPeriod(
+                    package: package,
+                    localizations: localizations,
+                    offerContext: offerContext,
+                    unit: .day,
+                    freeTrialRendering: .amount
+                )
+            }
+        case .productOfferPriceWithZeroPerWeek:
+            if let package {
+                return self.offerPricePerPeriod(
+                    package: package,
+                    localizations: localizations,
+                    offerContext: offerContext,
+                    unit: .week,
+                    freeTrialRendering: .amount
+                )
+            }
+        case .productOfferPriceWithZeroPerMonth:
+            if let package {
+                return self.offerPricePerPeriod(
+                    package: package,
+                    localizations: localizations,
+                    offerContext: offerContext,
+                    unit: .month,
+                    freeTrialRendering: .amount
+                )
+            }
+        case .productOfferPriceWithZeroPerYear:
+            if let package {
+                return self.offerPricePerPeriod(
+                    package: package,
+                    localizations: localizations,
+                    offerContext: offerContext,
+                    unit: .year,
+                    freeTrialRendering: .amount
                 )
             }
         case .productOfferPeriod:
@@ -458,6 +661,13 @@ extension VariablesV2 {
             }
         case .productOfferPeriodAbbreviated:
             if let package {
+                if context.spoken {
+                    return self.productOfferPeriod(
+                        package: package,
+                        localizations: localizations,
+                        offerContext: offerContext
+                    )
+                }
                 return self.productOfferPeriodAbbreviated(
                     package: package,
                     localizations: localizations,
@@ -519,33 +729,112 @@ extension VariablesV2 {
             }
         case .productSecondaryOfferPeriodAbbreviated:
             if let package {
+                if context.spoken {
+                    return self.productSecondaryOfferPeriod(package: package)
+                }
                 return self.productSecondaryOfferPeriodAbbreviated(package: package)
             }
         case .productRelativeDiscount:
             return self.productRelativeDiscount(
                 discountRelativeToMostExpensivePerMonth: discountRelativeToMostExpensivePerMonth,
+                priceLocale: priceLocale,
                 localizations: localizations
             )
+        case .productAbsoluteDiscount:
+            if let package {
+                return self.absoluteDiscount(
+                    self.standardSavings(
+                        package: package,
+                        mostExpensivePricePerMonth: context.mostExpensivePricePerMonth
+                    ),
+                    package: package,
+                    priceFormatting: priceFormatting
+                )
+            }
+        case .productOfferRelativeDiscount:
+            if let package {
+                return self.percent(
+                    self.offerSavings(package: package, offerContext: offerContext)?.relative,
+                    priceLocale: priceLocale,
+                    localizations: localizations
+                )
+            }
+        case .productOfferAbsoluteDiscount:
+            if let package {
+                return self.absoluteDiscount(
+                    self.offerSavings(package: package, offerContext: offerContext),
+                    package: package,
+                    priceFormatting: priceFormatting
+                )
+            }
+        case .productRelativeDiscountWithOffer:
+            if let package {
+                return self.percent(
+                    self.offerTermSavings(
+                        package: package,
+                        offerContext: offerContext,
+                        mostExpensivePricePerMonth: context.mostExpensivePricePerMonth
+                    )?.relative,
+                    priceLocale: priceLocale,
+                    localizations: localizations
+                )
+            }
+        case .productAbsoluteDiscountWithOffer:
+            if let package {
+                return self.absoluteDiscount(
+                    self.offerTermSavings(
+                        package: package,
+                        offerContext: offerContext,
+                        mostExpensivePricePerMonth: context.mostExpensivePricePerMonth
+                    ),
+                    package: package,
+                    priceFormatting: priceFormatting
+                )
+            }
+        case .productRelativeDiscountWithOfferFullPeriod:
+            if let package {
+                return self.percent(
+                    self.fullPeriodSavings(
+                        package: package,
+                        offerContext: offerContext,
+                        mostExpensivePricePerMonth: context.mostExpensivePricePerMonth
+                    )?.relative,
+                    priceLocale: priceLocale,
+                    localizations: localizations
+                )
+            }
+        case .productAbsoluteDiscountWithOfferFullPeriod:
+            if let package {
+                return self.absoluteDiscount(
+                    self.fullPeriodSavings(
+                        package: package,
+                        offerContext: offerContext,
+                        mostExpensivePricePerMonth: context.mostExpensivePricePerMonth
+                    ),
+                    package: package,
+                    priceFormatting: priceFormatting
+                )
+            }
         case .productStoreProductName:
             if let package {
                 return self.productStoreProductName(package: package)
             }
         case .countDaysWithZero:
-            return self.countdownValue(countdownTime: countdownTime, format: .daysWithZero)
+            return self.countdownValue(countdownTime?.days, minimumDigits: 2, locale: priceLocale)
         case .countDaysWithoutZero:
-            return self.countdownValue(countdownTime: countdownTime, format: .daysWithoutZero)
+            return self.countdownValue(countdownTime?.days, minimumDigits: 1, locale: priceLocale)
         case .countHoursWithZero:
-            return self.countdownValue(countdownTime: countdownTime, format: .hoursWithZero)
+            return self.countdownValue(countdownTime?.hours, minimumDigits: 2, locale: priceLocale)
         case .countHoursWithoutZero:
-            return self.countdownValue(countdownTime: countdownTime, format: .hoursWithoutZero)
+            return self.countdownValue(countdownTime?.hours, minimumDigits: 1, locale: priceLocale)
         case .countMinutesWithZero:
-            return self.countdownValue(countdownTime: countdownTime, format: .minutesWithZero)
+            return self.countdownValue(countdownTime?.minutes, minimumDigits: 2, locale: priceLocale)
         case .countMinutesWithoutZero:
-            return self.countdownValue(countdownTime: countdownTime, format: .minutesWithoutZero)
+            return self.countdownValue(countdownTime?.minutes, minimumDigits: 1, locale: priceLocale)
         case .countSecondsWithZero:
-            return self.countdownValue(countdownTime: countdownTime, format: .secondsWithZero)
+            return self.countdownValue(countdownTime?.seconds, minimumDigits: 2, locale: priceLocale)
         case .countSecondsWithoutZero:
-            return self.countdownValue(countdownTime: countdownTime, format: .secondsWithoutZero)
+            return self.countdownValue(countdownTime?.seconds, minimumDigits: 1, locale: priceLocale)
         }
 
         Logger.verbose(Strings.variable_requires_package(variableName: self.rawValue))
@@ -565,48 +854,104 @@ extension VariablesV2 {
             ?? ""
     }
 
-    func productPrice(package: Package, showZeroDecimalPlacePrices: Bool) -> String {
-        return package.localizedPrice(showZeroDecimalPlacePrices: showZeroDecimalPlacePrices)
+    func productPrice(package: Package, priceFormatting: PriceFormatting) -> String {
+        return self.formatPrice(
+            package.storeProduct.price,
+            package: package,
+            priceFormatting: priceFormatting
+        ) ?? package.localizedPrice(showZeroDecimalPlacePrices: priceFormatting.showZeroDecimalPlacePrices)
     }
 
     func productPricePerPeriod(
         package: Package,
         localizations: [String: String],
-        showZeroDecimalPlacePrices: Bool
+        priceFormatting: PriceFormatting
     ) -> String {
-        let price = package.localizedPrice(showZeroDecimalPlacePrices: showZeroDecimalPlacePrices)
+        let price = self.productPrice(
+            package: package,
+            priceFormatting: priceFormatting
+        )
 
         guard package.storeProduct.subscriptionPeriod != nil else {
             return price
         }
 
-        let period = self.productPeriod(package: package, localizations: localizations)
+        let period = self.productPeriod(
+            package: package,
+            localizations: localizations,
+            priceLocale: priceFormatting.locale
+        )
         return "\(price)/\(period)"
     }
 
     func productPricePerPeriodAbbreviated(
         package: Package,
         localizations: [String: String],
-        showZeroDecimalPlacePrices: Bool
+        priceFormatting: PriceFormatting
     ) -> String {
-        let price = package.localizedPrice(showZeroDecimalPlacePrices: showZeroDecimalPlacePrices)
+        let price = self.productPrice(
+            package: package,
+            priceFormatting: priceFormatting
+        )
 
         guard package.storeProduct.subscriptionPeriod != nil else {
             return price
         }
 
-        let periodAbbreviated = self.productPeriodAbbreviated(package: package, localizations: localizations)
+        let periodAbbreviated = self.productPeriodAbbreviated(
+            package: package,
+            localizations: localizations,
+            priceLocale: priceFormatting.locale
+        )
         return "\(price)/\(periodAbbreviated)"
     }
 
-    func productPeriodly(package: Package, localizations: [String: String]) -> String {
+    /// Spoken counterpart of `productPricePerPeriodAbbreviated`: "$1.24 monthly", not "$1.24/mo".
+    func productPricePerPeriodSpoken(
+        package: Package,
+        localizations: [String: String],
+        priceFormatting: PriceFormatting
+    ) -> String {
+        let price = self.productPrice(
+            package: package,
+            priceFormatting: priceFormatting
+        )
+
+        guard package.storeProduct.subscriptionPeriod != nil else {
+            return price
+        }
+
+        let periodly = self.productPeriodly(
+            package: package,
+            localizations: localizations,
+            priceLocale: priceFormatting.locale
+        )
+        guard !periodly.isEmpty else {
+            return price
+        }
+
+        return "\(price) \(periodly)"
+    }
+
+    /// Lifetime is a package-level concept, not a product one: the developer declares it by putting the
+    /// product in the `$rc_lifetime` package. A non-subscription product in any other package has no
+    /// period to describe, so the period variables stay empty for it.
+    private func isLifetime(package: Package) -> Bool {
+        return package.packageType == .lifetime
+    }
+
+    func productPeriodly(package: Package, localizations: [String: String], priceLocale: Locale?) -> String {
+        if self.isLifetime(package: package) {
+            return localizations[VariableLocalizationKey.lifetime.rawValue] ?? ""
+        }
+
         guard let period = package.storeProduct.subscriptionPeriod else {
             return ""
         }
 
         // Ex: "3 months" will return as "3 months"
         if period.value > 1 {
-            return self.productPeriodWithUnit(package: package, localizations: localizations)
+            return self.productPeriodWithUnit(package: package, localizations: localizations, priceLocale: priceLocale)
         }
 
         let value: String
@@ -624,35 +969,51 @@ extension VariablesV2 {
         return localizations[value] ?? ""
     }
 
-    func productPricePerDay(package: Package, showZeroDecimalPlacePrices: Bool) -> String {
-        return package.localizedPricePerDay(showZeroDecimalPlacePrices: showZeroDecimalPlacePrices)
+    func productPricePerDay(package: Package, priceFormatting: PriceFormatting) -> String {
+        return package.storeProduct.pricePerDay.flatMap {
+            self.formatPrice($0.decimalValue, package: package, priceFormatting: priceFormatting)
+        } ?? package.localizedPricePerDay(showZeroDecimalPlacePrices: priceFormatting.showZeroDecimalPlacePrices)
     }
 
-    func productPricePerWeek(package: Package, showZeroDecimalPlacePrices: Bool) -> String {
-        return package.localizedPricePerWeek(showZeroDecimalPlacePrices: showZeroDecimalPlacePrices)
+    func productPricePerWeek(package: Package, priceFormatting: PriceFormatting) -> String {
+        return package.storeProduct.pricePerWeek.flatMap {
+            self.formatPrice($0.decimalValue, package: package, priceFormatting: priceFormatting)
+        } ?? package.localizedPricePerWeek(showZeroDecimalPlacePrices: priceFormatting.showZeroDecimalPlacePrices)
     }
 
-    func productPricePerMonth(package: Package, showZeroDecimalPlacePrices: Bool) -> String {
-        return package.localizedPricePerMonth(showZeroDecimalPlacePrices: showZeroDecimalPlacePrices)
+    func productPricePerMonth(package: Package, priceFormatting: PriceFormatting) -> String {
+        return package.storeProduct.pricePerMonth.flatMap {
+            self.formatPrice($0.decimalValue, package: package, priceFormatting: priceFormatting)
+        } ?? package.localizedPricePerMonth(showZeroDecimalPlacePrices: priceFormatting.showZeroDecimalPlacePrices)
     }
 
-    func productPricePerYear(package: Package, showZeroDecimalPlacePrices: Bool) -> String {
-        return package.localizedPricePerYear(showZeroDecimalPlacePrices: showZeroDecimalPlacePrices)
+    func productPricePerYear(package: Package, priceFormatting: PriceFormatting) -> String {
+        return package.storeProduct.pricePerYear.flatMap {
+            self.formatPrice($0.decimalValue, package: package, priceFormatting: priceFormatting)
+        } ?? package.localizedPricePerYear(showZeroDecimalPlacePrices: priceFormatting.showZeroDecimalPlacePrices)
     }
 
-    func productPeriod(package: Package, localizations: [String: String]) -> String {
+    func productPeriod(package: Package, localizations: [String: String], priceLocale: Locale?) -> String {
+        if self.isLifetime(package: package) {
+            return localizations[VariableLocalizationKey.lifetime.rawValue] ?? ""
+        }
+
         guard let period = package.storeProduct.subscriptionPeriod else {
             return ""
         }
 
         if period.value > 1 {
-            return self.productPeriodWithUnit(package: package, localizations: localizations)
+            return self.productPeriodWithUnit(package: package, localizations: localizations, priceLocale: priceLocale)
         } else {
             return localizations[period.periodLocalizationKey] ?? ""
         }
     }
 
-    func productPeriodAbbreviated(package: Package, localizations: [String: String]) -> String {
+    func productPeriodAbbreviated(package: Package, localizations: [String: String], priceLocale: Locale?) -> String {
+        if self.isLifetime(package: package) {
+            return localizations[VariableLocalizationKey.lifetime.rawValue] ?? ""
+        }
+
         guard let period = package.storeProduct.subscriptionPeriod else {
             return ""
         }
@@ -673,7 +1034,7 @@ extension VariablesV2 {
             guard let localizedFormat = localizations[localizedFormatKey] else {
                 return ""
             }
-            return String(format: localizedFormat, period.value)
+            return String(format: localizedFormat, locale: priceLocale, period.value)
 
         } else {
             guard let abbreviation = localizations[period.periodAbbreviatedLocalizationKey] else {
@@ -684,39 +1045,43 @@ extension VariablesV2 {
         }
     }
 
-    func productPeriodInDays(package: Package) -> String {
+    func productPeriodInDays(package: Package, priceLocale: Locale?) -> String {
         guard let period = package.storeProduct.subscriptionPeriod else {
             return ""
         }
 
-        return "\(period.periodInUnit(unit: .day))"
+        return String(format: "%d", locale: priceLocale, period.periodInUnit(unit: .day))
     }
 
-    func productPeriodInWeeks(package: Package) -> String {
+    func productPeriodInWeeks(package: Package, priceLocale: Locale?) -> String {
         guard let period = package.storeProduct.subscriptionPeriod else {
             return ""
         }
 
-        return "\(period.periodInUnit(unit: .week))"
+        return String(format: "%d", locale: priceLocale, period.periodInUnit(unit: .week))
     }
 
-    func productPeriodInMonths(package: Package) -> String {
+    func productPeriodInMonths(package: Package, priceLocale: Locale?) -> String {
         guard let period = package.storeProduct.subscriptionPeriod else {
             return ""
         }
 
-        return "\(period.periodInUnit(unit: .month))"
+        return String(format: "%d", locale: priceLocale, period.periodInUnit(unit: .month))
     }
 
-    func productPeriodInYears(package: Package) -> String {
+    func productPeriodInYears(package: Package, priceLocale: Locale?) -> String {
         guard let period = package.storeProduct.subscriptionPeriod else {
             return ""
         }
 
-        return "\(period.periodInUnit(unit: .year))"
+        return String(format: "%d", locale: priceLocale, period.periodInUnit(unit: .year))
     }
 
-    func productPeriodWithUnit(package: Package, localizations: [String: String]) -> String {
+    func productPeriodWithUnit(package: Package, localizations: [String: String], priceLocale: Locale?) -> String {
+        if self.isLifetime(package: package) {
+            return localizations[VariableLocalizationKey.lifetime.rawValue] ?? ""
+        }
+
         guard let period = package.storeProduct.subscriptionPeriod else {
             return ""
         }
@@ -725,129 +1090,101 @@ extension VariablesV2 {
             return ""
         }
 
-        return String(format: localizedFormat, period.value)
+        return String(format: localizedFormat, locale: priceLocale, period.value)
     }
 
-    func productOfferPrice(
+    private func offerPrice(
         package: Package,
         localizations: [String: String],
-        offerContext: OfferContext
+        offerContext: OfferContext,
+        freeTrialRendering: FreeTrialRendering
     ) -> String {
         guard let discount = resolvedDiscount(for: package, offerContext: offerContext) else {
-            return self.productPrice(package: package,
-                                     showZeroDecimalPlacePrices: offerContext.showZeroDecimalPlacePrices)
+            return self.productPrice(package: package, priceFormatting: offerContext.priceFormatting)
         }
 
-        if isFree(discount) {
+        if freeTrialRendering == .word, isFree(discount) {
             return localizations[VariableLocalizationKey.freePrice.rawValue] ?? ""
         }
 
-        return formatDiscountPrice(
+        return self.formatPrice(
             discount.price,
             package: package,
-            showZeroDecimalPlacePrices: offerContext.showZeroDecimalPlacePrices,
-            fallback: discount.localizedPriceString
+            priceFormatting: offerContext.priceFormatting
+        ) ?? formatDiscountPrice(
+            discount.localizedPriceString,
+            package: package,
+            showZeroDecimalPlacePrices: offerContext.priceFormatting.showZeroDecimalPlacePrices
         )
     }
 
-    func productOfferPricePerDay(
+    private func offerPricePerPeriod(
         package: Package,
         localizations: [String: String],
-        offerContext: OfferContext
+        offerContext: OfferContext,
+        unit: SubscriptionPeriod.Unit,
+        freeTrialRendering: FreeTrialRendering
     ) -> String {
         guard let discount = resolvedDiscount(for: package, offerContext: offerContext) else {
-            return self.productPricePerDay(package: package,
-                                           showZeroDecimalPlacePrices: offerContext.showZeroDecimalPlacePrices)
+            return self.productPricePerPeriodFallback(package: package, unit: unit, offerContext: offerContext)
         }
 
-        if !canDiscountDisplay(discount, unit: .day) {
+        if !canDiscountDisplay(discount, unit: unit) {
             return ""
         }
 
-        if isFree(discount) {
+        if freeTrialRendering == .word, isFree(discount) {
             return localizations[VariableLocalizationKey.freePrice.rawValue] ?? ""
         }
 
         return formatDiscountPrice(
-            discount.pricePerDay?.decimalValue,
+            self.discountPrice(discount, unit: unit),
             package: package,
-            showZeroDecimalPlacePrices: offerContext.showZeroDecimalPlacePrices
+            priceFormatting: offerContext.priceFormatting
         )
     }
 
-    func productOfferPricePerWeek(
+    private func productPricePerPeriodFallback(
         package: Package,
-        localizations: [String: String],
+        unit: SubscriptionPeriod.Unit,
         offerContext: OfferContext
     ) -> String {
-        guard let discount = resolvedDiscount(for: package, offerContext: offerContext) else {
-            return self.productPricePerWeek(package: package,
-                                            showZeroDecimalPlacePrices: offerContext.showZeroDecimalPlacePrices)
+        let priceFormatting = offerContext.priceFormatting
+        switch unit {
+        case .day:
+            return self.productPricePerDay(
+                package: package,
+                priceFormatting: priceFormatting
+            )
+        case .week:
+            return self.productPricePerWeek(
+                package: package,
+                priceFormatting: priceFormatting
+            )
+        case .month:
+            return self.productPricePerMonth(
+                package: package,
+                priceFormatting: priceFormatting
+            )
+        case .year:
+            return self.productPricePerYear(
+                package: package,
+                priceFormatting: priceFormatting
+            )
         }
-
-        if !canDiscountDisplay(discount, unit: .week) {
-            return ""
-        }
-
-        if isFree(discount) {
-            return localizations[VariableLocalizationKey.freePrice.rawValue] ?? ""
-        }
-
-        return formatDiscountPrice(
-            discount.pricePerWeek?.decimalValue,
-            package: package,
-            showZeroDecimalPlacePrices: offerContext.showZeroDecimalPlacePrices
-        )
     }
 
-    func productOfferPricePerMonth(
-        package: Package,
-        localizations: [String: String],
-        offerContext: OfferContext
-    ) -> String {
-        guard let discount = resolvedDiscount(for: package, offerContext: offerContext) else {
-            return self.productPricePerMonth(package: package,
-                                             showZeroDecimalPlacePrices: offerContext.showZeroDecimalPlacePrices)
+    private func discountPrice(_ discount: StoreProductDiscount, unit: SubscriptionPeriod.Unit) -> Decimal? {
+        switch unit {
+        case .day:
+            return discount.pricePerDay?.decimalValue
+        case .week:
+            return discount.pricePerWeek?.decimalValue
+        case .month:
+            return discount.pricePerMonth?.decimalValue
+        case .year:
+            return discount.pricePerYear?.decimalValue
         }
-
-        if !canDiscountDisplay(discount, unit: .month) {
-            return ""
-        }
-
-        if isFree(discount) {
-            return localizations[VariableLocalizationKey.freePrice.rawValue] ?? ""
-        }
-
-        return formatDiscountPrice(
-            discount.pricePerMonth?.decimalValue,
-            package: package,
-            showZeroDecimalPlacePrices: offerContext.showZeroDecimalPlacePrices
-        )
-    }
-
-    func productOfferPricePerYear(
-        package: Package,
-        localizations: [String: String],
-        offerContext: OfferContext
-    ) -> String {
-        guard let discount = resolvedDiscount(for: package, offerContext: offerContext) else {
-            return self.productPricePerYear(package: package,
-                                            showZeroDecimalPlacePrices: offerContext.showZeroDecimalPlacePrices)
-        }
-
-        if !canDiscountDisplay(discount, unit: .year) {
-            return ""
-        }
-
-        if isFree(discount) {
-            return localizations[VariableLocalizationKey.freePrice.rawValue] ?? ""
-        }
-
-        return formatDiscountPrice(
-            discount.pricePerYear?.decimalValue,
-            package: package,
-            showZeroDecimalPlacePrices: offerContext.showZeroDecimalPlacePrices
-        )
     }
 
     func productOfferPeriod(
@@ -859,7 +1196,11 @@ extension VariablesV2 {
             for: package,
             offerContext: offerContext
         )?.subscriptionPeriod else {
-            return self.productPeriod(package: package, localizations: localizations)
+            return self.productPeriod(
+                package: package,
+                localizations: localizations,
+                priceLocale: offerContext.priceLocale
+            )
         }
 
         return localizations[period.periodLocalizationKey] ?? ""
@@ -874,7 +1215,11 @@ extension VariablesV2 {
             for: package,
             offerContext: offerContext
         )?.subscriptionPeriod else {
-            return self.productPeriodAbbreviated(package: package, localizations: localizations)
+            return self.productPeriodAbbreviated(
+                package: package,
+                localizations: localizations,
+                priceLocale: offerContext.priceLocale
+            )
         }
 
         return localizations[period.periodAbbreviatedLocalizationKey] ?? ""
@@ -885,14 +1230,18 @@ extension VariablesV2 {
         offerContext: OfferContext
     ) -> String {
         guard let discount = resolvedDiscount(for: package, offerContext: offerContext) else {
-            return self.productPeriodInDays(package: package)
+            return self.productPeriodInDays(package: package, priceLocale: offerContext.priceLocale)
         }
 
         if !canDiscountDisplay(discount, unit: .day) {
             return ""
         }
 
-        return "\(discount.subscriptionPeriod.periodInUnit(unit: .day))"
+        return String(
+            format: "%d",
+            locale: offerContext.priceLocale,
+            discount.subscriptionPeriod.periodInUnit(unit: .day)
+        )
     }
 
     func productOfferPeriodInWeeks(
@@ -900,14 +1249,18 @@ extension VariablesV2 {
         offerContext: OfferContext
     ) -> String {
         guard let discount = resolvedDiscount(for: package, offerContext: offerContext) else {
-            return self.productPeriodInWeeks(package: package)
+            return self.productPeriodInWeeks(package: package, priceLocale: offerContext.priceLocale)
         }
 
         if !canDiscountDisplay(discount, unit: .week) {
             return ""
         }
 
-        return "\(discount.subscriptionPeriod.periodInUnit(unit: .week))"
+        return String(
+            format: "%d",
+            locale: offerContext.priceLocale,
+            discount.subscriptionPeriod.periodInUnit(unit: .week)
+        )
     }
 
     func productOfferPeriodInMonths(
@@ -915,14 +1268,18 @@ extension VariablesV2 {
         offerContext: OfferContext
     ) -> String {
         guard let discount = resolvedDiscount(for: package, offerContext: offerContext) else {
-            return self.productPeriodInMonths(package: package)
+            return self.productPeriodInMonths(package: package, priceLocale: offerContext.priceLocale)
         }
 
         if !canDiscountDisplay(discount, unit: .month) {
             return ""
         }
 
-        return "\(discount.subscriptionPeriod.periodInUnit(unit: .month))"
+        return String(
+            format: "%d",
+            locale: offerContext.priceLocale,
+            discount.subscriptionPeriod.periodInUnit(unit: .month)
+        )
     }
 
     func productOfferPeriodInYears(
@@ -930,14 +1287,18 @@ extension VariablesV2 {
         offerContext: OfferContext
     ) -> String {
         guard let discount = resolvedDiscount(for: package, offerContext: offerContext) else {
-            return self.productPeriodInYears(package: package)
+            return self.productPeriodInYears(package: package, priceLocale: offerContext.priceLocale)
         }
 
         if !canDiscountDisplay(discount, unit: .year) {
             return ""
         }
 
-        return "\(discount.subscriptionPeriod.periodInUnit(unit: .year))"
+        return String(
+            format: "%d",
+            locale: offerContext.priceLocale,
+            discount.subscriptionPeriod.periodInUnit(unit: .year)
+        )
     }
 
     func productOfferPeriodWithUnit(
@@ -949,14 +1310,18 @@ extension VariablesV2 {
             for: package,
             offerContext: offerContext
         )?.subscriptionPeriod else {
-            return self.productPeriodWithUnit(package: package, localizations: localizations)
+            return self.productPeriodWithUnit(
+                package: package,
+                localizations: localizations,
+                priceLocale: offerContext.priceLocale
+            )
         }
 
         guard let localizedFormat = localizations[period.unitPeriodLocalizationKey] else {
             return ""
         }
 
-        return String(format: localizedFormat, period.value)
+        return String(format: localizedFormat, locale: offerContext.priceLocale, period.value)
     }
 
     func productOfferEndDate(
@@ -972,6 +1337,7 @@ extension VariablesV2 {
         let daysFromToday = discount.subscriptionPeriod.periodInUnit(unit: .day)
 
         let calendar = Calendar.current
+        // swiftlint:disable:next force_unwrapping
         let futureDate = calendar.date(byAdding: .day, value: daysFromToday, to: date)!
 
         let formatter = DateFormatter()
@@ -997,10 +1363,21 @@ extension VariablesV2 {
     }
 
     func productRelativeDiscount(
-        discountRelativeToMostExpensivePerMonth: Double?,
+        discountRelativeToMostExpensivePerMonth: Decimal?,
+        priceLocale: Locale?,
         localizations: [String: String]
     ) -> String {
-        guard let discountRelativeToMostExpensivePerMonth else {
+        guard let discountRelativeToMostExpensivePerMonth,
+              let localizedFormat = localizations[VariableLocalizationKey.percent.rawValue] else {
+            return ""
+        }
+
+        let percent = Localization.discountPercentage(discountRelativeToMostExpensivePerMonth)
+        return String(format: localizedFormat, locale: priceLocale, percent)
+    }
+
+    private func percent(_ fraction: Double?, priceLocale: Locale?, localizations: [String: String]) -> String {
+        guard let fraction else {
             return ""
         }
 
@@ -1008,44 +1385,107 @@ extension VariablesV2 {
             return ""
         }
 
-        let percent = Int((discountRelativeToMostExpensivePerMonth * 100).rounded(.toNearestOrAwayFromZero))
-        return String(format: localizedFormat, percent)
+        let percent = Int((fraction * 100).rounded(.toNearestOrAwayFromZero))
+        return String(format: localizedFormat, locale: priceLocale, percent)
+    }
+
+    private func standardSavings(package: Package, mostExpensivePricePerMonth: Decimal?) -> DiscountSavings? {
+        guard !self.isLifetime(package: package) else {
+            return nil
+        }
+
+        return DiscountSavings(
+            firstPeriodOf: package.storeProduct,
+            discount: nil,
+            baseline: self.mostExpensiveBaseline(
+                package: package,
+                mostExpensivePricePerMonth: mostExpensivePricePerMonth
+            )
+        )
+    }
+
+    /// The most expensive per-month price, scaled to the package's period.
+    private func mostExpensiveBaseline(package: Package, mostExpensivePricePerMonth: Decimal?) -> Decimal? {
+        guard let mostExpensivePricePerMonth, let period = package.storeProduct.subscriptionPeriod else {
+            return nil
+        }
+
+        return mostExpensivePricePerMonth * period.numberOfUnitsAs(unit: .month)
+    }
+
+    /// The offer against the product's own standard price. `nil` without an offer.
+    private func offerSavings(package: Package, offerContext: OfferContext) -> DiscountSavings? {
+        guard !self.isLifetime(package: package),
+              let discount = self.resolvedDiscount(for: package, offerContext: offerContext) else {
+            return nil
+        }
+
+        return DiscountSavings(
+            firstPeriodOf: package.storeProduct,
+            discount: discount,
+            baseline: package.storeProduct.price
+        )
+    }
+
+    /// Without an offer, this matches `product.absolute_discount`.
+    private func fullPeriodSavings(
+        package: Package,
+        offerContext: OfferContext,
+        mostExpensivePricePerMonth: Decimal?
+    ) -> DiscountSavings? {
+        guard !self.isLifetime(package: package) else {
+            return nil
+        }
+
+        return DiscountSavings(
+            firstPeriodOf: package.storeProduct,
+            discount: self.resolvedDiscount(for: package, offerContext: offerContext),
+            baseline: self.mostExpensiveBaseline(
+                package: package,
+                mostExpensivePricePerMonth: mostExpensivePricePerMonth
+            )
+        )
+    }
+
+    /// Without a paid offer, this matches `product.absolute_discount`.
+    private func offerTermSavings(
+        package: Package,
+        offerContext: OfferContext,
+        mostExpensivePricePerMonth: Decimal?
+    ) -> DiscountSavings? {
+        guard !self.isLifetime(package: package) else {
+            return nil
+        }
+
+        return DiscountSavings(
+            offerTermOf: package.storeProduct,
+            discount: self.resolvedDiscount(for: package, offerContext: offerContext),
+            mostExpensivePricePerMonth: mostExpensivePricePerMonth
+        )
+    }
+
+    private func absoluteDiscount(
+        _ savings: DiscountSavings?,
+        package: Package,
+        priceFormatting: PriceFormatting
+    ) -> String {
+        return self.formatDiscountPrice(
+            savings?.amount,
+            package: package,
+            priceFormatting: priceFormatting
+        )
     }
 
     func productStoreProductName(package: Package) -> String {
         return package.storeProduct.localizedTitle
     }
 
-    enum CountdownFormat {
-        case daysWithZero, daysWithoutZero
-        case hoursWithZero, hoursWithoutZero
-        case minutesWithZero, minutesWithoutZero
-        case secondsWithZero, secondsWithoutZero
-    }
-
-    func countdownValue(countdownTime: CountdownTime?, format: CountdownFormat) -> String {
-        guard let time = countdownTime else {
+    private func countdownValue(_ value: Int?, minimumDigits: Int, locale: Locale) -> String {
+        guard let value else {
             return ""
         }
 
-        switch format {
-        case .daysWithZero:
-            return String(format: "%02d", time.days)
-        case .daysWithoutZero:
-            return "\(time.days)"
-        case .hoursWithZero:
-            return String(format: "%02d", time.hours)
-        case .hoursWithoutZero:
-            return "\(time.hours)"
-        case .minutesWithZero:
-            return String(format: "%02d", time.minutes)
-        case .minutesWithoutZero:
-            return "\(time.minutes)"
-        case .secondsWithZero:
-            return String(format: "%02d", time.seconds)
-        case .secondsWithoutZero:
-            return "\(time.seconds)"
-        }
+        return value.formatted(.number.locale(locale).grouping(.never).precision(.integerLength(minimumDigits...)))
     }
 
 }
@@ -1055,6 +1495,14 @@ private extension VariablesV2 {
 
     func canDiscountDisplay(_ discount: StoreProductDiscount, unit: SubscriptionPeriod.Unit) -> Bool {
         return unit.rawValue <= discount.subscriptionPeriod.unit.rawValue
+    }
+
+    /// Whether a free trial shows the localized word ("Free") or the formatted amount ("$0.00").
+    enum FreeTrialRendering {
+
+        case word
+        case amount
+
     }
 
     func isFree(_ discount: StoreProductDiscount) -> Bool {
@@ -1078,21 +1526,99 @@ private extension VariablesV2 {
     func formatDiscountPrice(
         _ price: Decimal?,
         package: Package,
-        showZeroDecimalPlacePrices: Bool,
+        priceFormatting: PriceFormatting,
         fallback: String = ""
     ) -> String {
         guard let price, let formatter = package.storeProduct.priceFormatter else {
             return fallback
         }
+        return self.formatPrice(
+            price,
+            package: package,
+            priceFormatting: priceFormatting
+        ) ?? formatter.formattedPriceStrippingTrailingZerosIfNeeded(
+            price,
+            showZeroDecimalPlacePrices: priceFormatting.showZeroDecimalPlacePrices
+        ) ?? fallback
+    }
+
+    /// Formats with the paywall's price locale and the product's currency, so every price on the paywall has the
+    /// same digits and separators. `nil` without a currency code, so callers keep StoreKit's formatting.
+    func formatPrice(
+        _ price: Decimal,
+        package: Package,
+        priceFormatting: PriceFormatting
+    ) -> String? {
+        guard let currencyCode = package.storeProduct.currencyCode else {
+            return nil
+        }
+
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.locale = priceFormatting.locale
+        formatter.currencyCode = currencyCode
+        if formatter.currencySymbol == currencyCode,
+           let storefrontSymbol = package.storeProduct.localizedPriceString.currencySymbolFromPriceString,
+           storefrontSymbol != currencyCode,
+           priceFormatting.allowsRightToLeftSymbol || !storefrontSymbol.hasRightToLeftCharacters {
+            formatter.currencySymbol = storefrontSymbol
+        }
+
         return formatter.formattedPriceStrippingTrailingZerosIfNeeded(
             price,
+            showZeroDecimalPlacePrices: priceFormatting.showZeroDecimalPlacePrices
+        )
+    }
+
+    /// Formats an already-displayed discount price string, mirroring `Package.localizedPrice`.
+    func formatDiscountPrice(
+        _ priceString: String,
+        package: Package,
+        showZeroDecimalPlacePrices: Bool
+    ) -> String {
+        guard let formatter = package.storeProduct.priceFormatter else {
+            return priceString
+        }
+        return formatter.formattedPriceStrippingTrailingZerosIfNeeded(
+            from: priceString,
             showZeroDecimalPlacePrices: showZeroDecimalPlacePrices
-        ) ?? fallback
+        )
+    }
+
+}
+
+extension Locale {
+
+    /// The numbering system (`nu`) in a preferred locale override, such as `latn` in `ar-SA-u-nu-latn`.
+    /// `nil` without one, or when it isn't a numbering system Foundation can format with.
+    static func numberingSystemOverride(from preferredLocaleOverride: String?) -> String? {
+        guard let preferredLocaleOverride,
+              let numberingSystem = NSLocale.components(fromLocaleIdentifier: preferredLocaleOverride)["numbers"] else {
+            return nil
+        }
+
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en@numbers=\(numberingSystem)")
+        return formatter.string(from: 0) == nil ? nil : numberingSystem
+    }
+
+    func withNumberingSystem(_ numberingSystem: String?) -> Locale {
+        guard let numberingSystem else {
+            return self
+        }
+
+        var components = NSLocale.components(fromLocaleIdentifier: self.identifier)
+        components["numbers"] = numberingSystem
+        return Locale(identifier: Locale.identifier(fromComponents: components))
     }
 
 }
 
 private extension String {
+
+    var hasRightToLeftCharacters: Bool {
+        self.range(of: #"[\p{bc=R}\p{bc=AL}]"#, options: .regularExpression) != nil
+    }
 
     var currencySymbolFromPriceString: String? {
         guard let firstDigit = self.firstIndex(where: \.isNumber),
@@ -1234,35 +1760,58 @@ extension FunctionsV2 {
 
 struct Whisker {
 
+    private struct Expression {
+        let range: NSRange
+        let variable: String
+        let function: String?
+    }
+
     // swiftlint:disable:next force_try
     private static let regex = try! NSRegularExpression(pattern: "\\{\\{\\s*(.*?)\\s*\\}\\}")
 
     let template: String
     let resolve: (String, String?) -> String?
 
+    static func variableNames(in template: String) -> [String] {
+        return self.expressions(in: template).map(\.variable)
+    }
+
     func render() -> String {
         var result = template
-        let matches = Self.regex.matches(in: template, range: NSRange(template.startIndex..., in: template))
-
-        for match in matches.reversed() {
-            guard let range = Range(match.range(at: 1), in: template) else { continue }
-            let expression = String(template[range])
-
-            // Split the expression into variable and filter parts
-            let parts = expression.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
-            let variablePart = parts[0]
-            let functionPart = parts.count > 1 ? parts[1] : nil
-
-            // Use the single callback to resolve the variable and apply the function
-            if let resolvedValue = resolve(variablePart, functionPart) {
+        for expression in Self.expressions(in: template).reversed() {
+            if let resolvedValue = resolve(expression.variable, expression.function) {
                 // Replace the full match range in the result
-                if let fullRange = Range(match.range, in: result) {
+                if let fullRange = Range(expression.range, in: result) {
                     result.replaceSubrange(fullRange, with: "\(resolvedValue)")
                 }
             }
         }
 
         return result
+    }
+
+    private static func expressions(in template: String) -> [Expression] {
+        return self.regex.matches(
+            in: template,
+            range: NSRange(template.startIndex..., in: template)
+        ).compactMap { match in
+            guard let range = Range(match.range(at: 1), in: template) else {
+                return nil
+            }
+
+            let parts = template[range].split(separator: "|").map {
+                $0.trimmingCharacters(in: .whitespaces)
+            }
+            guard let variable = parts.first, !variable.isEmpty else {
+                return nil
+            }
+
+            return Expression(
+                range: match.range,
+                variable: variable,
+                function: parts.count > 1 ? parts[1] : nil
+            )
+        }
     }
 
 }

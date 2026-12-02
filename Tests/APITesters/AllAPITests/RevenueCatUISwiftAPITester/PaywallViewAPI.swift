@@ -21,6 +21,96 @@ struct App: View {
     private var purchaseOfPackageStarted: PurchaseOfPackageStartedHandler = { (_: Package) in }
     private var purchaseCompleted: PurchaseCompletedHandler = { (_: StoreTransaction?, _: CustomerInfo) in }
     private var purchaseCancelled: PurchaseCancelledHandler = { () in }
+    private var webCheckoutOpened: WebCheckoutOpenedHandler = { () in }
+    private var urlOpened: URLOpenedHandler = { (_: URL) in }
+    private var interaction: PaywallInteractionHandler = { (event: PaywallInteractionEvent) in
+        let _: [String: Any] = event.rawProperties
+        let _: String? = event.property(for: PaywallInteractionEvent.Keys.componentType)
+        let _: Int? = event.property(for: PaywallInteractionEvent.Keys.originIndex)
+        let _: UInt64? = event.property(for: PaywallInteractionEvent.Keys.timestamp)
+        let _: Bool? = event.property(for: PaywallInteractionEvent.Keys.darkMode)
+        let _: String = PaywallInteractionEvent.Keys.componentType.name
+    }
+    private let interactionKeys: [Any] = [
+        PaywallInteractionEvent.Keys.timestamp,
+        PaywallInteractionEvent.Keys.sessionId,
+        PaywallInteractionEvent.Keys.offeringId,
+        PaywallInteractionEvent.Keys.paywallId,
+        PaywallInteractionEvent.Keys.paywallRevision,
+        PaywallInteractionEvent.Keys.displayMode,
+        PaywallInteractionEvent.Keys.darkMode,
+        PaywallInteractionEvent.Keys.locale,
+        PaywallInteractionEvent.Keys.componentType,
+        PaywallInteractionEvent.Keys.componentValue,
+        PaywallInteractionEvent.Keys.componentName,
+        PaywallInteractionEvent.Keys.componentUrl,
+        PaywallInteractionEvent.Keys.originIndex,
+        PaywallInteractionEvent.Keys.destinationIndex,
+        PaywallInteractionEvent.Keys.originContextName,
+        PaywallInteractionEvent.Keys.destinationContextName,
+        PaywallInteractionEvent.Keys.defaultIndex,
+        PaywallInteractionEvent.Keys.originPackageId,
+        PaywallInteractionEvent.Keys.destinationPackageId,
+        PaywallInteractionEvent.Keys.defaultPackageId,
+        PaywallInteractionEvent.Keys.currentPackageId,
+        PaywallInteractionEvent.Keys.resultingPackageId,
+        PaywallInteractionEvent.Keys.originProductId,
+        PaywallInteractionEvent.Keys.destinationProductId,
+        PaywallInteractionEvent.Keys.defaultProductId,
+        PaywallInteractionEvent.Keys.currentProductId,
+        PaywallInteractionEvent.Keys.resultingProductId
+    ]
+    private let interactionComponentTypes: [String] = [
+        PaywallInteractionEvent.ComponentTypes.tab,
+        PaywallInteractionEvent.ComponentTypes.`switch`,
+        PaywallInteractionEvent.ComponentTypes.carousel,
+        PaywallInteractionEvent.ComponentTypes.button,
+        PaywallInteractionEvent.ComponentTypes.text,
+        PaywallInteractionEvent.ComponentTypes.package,
+        PaywallInteractionEvent.ComponentTypes.packageSelectionSheet,
+        PaywallInteractionEvent.ComponentTypes.purchaseButton
+    ]
+    private var flowEvent: FlowEventHandler = { (event: FlowEvent) in
+        let _: [String: Any] = event.rawProperties
+        let _: String? = event.property(for: FlowEvent.Keys.eventType)
+        let _: Int? = event.property(for: FlowEvent.Keys.paywallRevision)
+        let _: UInt64? = event.property(for: FlowEvent.Keys.timestamp)
+        let _: Bool? = event.property(for: FlowEvent.Keys.isFirstStep)
+        let _: [String]? = event.property(for: FlowEvent.Keys.screenType)
+        let _: String = FlowEvent.Keys.eventType.name
+    }
+    private let flowEventKeys: [Any] = [
+        FlowEvent.Keys.eventType,
+        FlowEvent.Keys.timestamp,
+        FlowEvent.Keys.flowId,
+        FlowEvent.Keys.flowName,
+        FlowEvent.Keys.stepId,
+        FlowEvent.Keys.stepType,
+        FlowEvent.Keys.screenType,
+        FlowEvent.Keys.screenName,
+        FlowEvent.Keys.traceId,
+        FlowEvent.Keys.locale,
+        FlowEvent.Keys.experimentId,
+        FlowEvent.Keys.experimentVariant,
+        FlowEvent.Keys.fromStepId,
+        FlowEvent.Keys.toStepId,
+        FlowEvent.Keys.entryReason,
+        FlowEvent.Keys.isFirstStep,
+        FlowEvent.Keys.isLastStep,
+        FlowEvent.Keys.paywallId,
+        FlowEvent.Keys.offeringId,
+        FlowEvent.Keys.paywallRevision,
+        FlowEvent.Keys.sessionId,
+        FlowEvent.Keys.displayMode,
+        FlowEvent.Keys.darkMode
+    ]
+    private let flowEventTypes: [String] = [
+        FlowEvent.EventTypes.flowStepStarted,
+        FlowEvent.EventTypes.flowStepCompleted,
+        FlowEvent.EventTypes.flowClose,
+        FlowEvent.EventTypes.paywallImpression,
+        FlowEvent.EventTypes.paywallClose
+    ]
     private var restoreStarted: RestoreStartedHandler = { }
     private var failureHandler: PurchaseFailureHandler = { (_: NSError) in }
 
@@ -184,6 +274,10 @@ struct App: View {
                                     restoreCompleted: nil,
                                     purchaseFailure: nil,
                                     restoreFailure: nil,
+                                    webCheckoutOpened: self.webCheckoutOpened,
+                                    urlOpened: self.urlOpened,
+                                    onInteraction: self.interaction,
+                                    onFlowEvent: self.flowEvent,
                                     onDismiss: nil)
     }
 
@@ -302,7 +396,26 @@ struct App: View {
                                     restoreCompleted: nil,
                                     purchaseFailure: nil,
                                     restoreFailure: nil,
+                                    webCheckoutOpened: self.webCheckoutOpened,
+                                    urlOpened: self.urlOpened,
+                                    onInteraction: self.interaction,
+                                    onFlowEvent: self.flowEvent,
                                     onDismiss: nil)
+    }
+
+    var checkTrailingDismissalClosure: some View {
+        let shouldDisplay: @Sendable (CustomerInfo) -> Bool = { _ in false }
+
+        return Text("")
+            .presentPaywallIfNeeded(requiredEntitlementIdentifier: "", onInteraction: self.interaction) {
+                self.paywallDismissed()
+            }
+            .presentPaywallIfNeeded(shouldDisplay: shouldDisplay, onInteraction: self.interaction) {
+                self.paywallDismissed()
+            }
+            .presentPaywall(offering: self.$offeringBinding, onInteraction: self.interaction) {
+                self.paywallDismissed()
+            }
     }
 
     @State private var offeringBinding: Offering?
@@ -349,7 +462,18 @@ struct App: View {
                             restoreCompleted: nil,
                             purchaseFailure: nil,
                             restoreFailure: nil,
+                            webCheckoutOpened: nil,
+                            urlOpened: nil,
+                            onInteraction: nil,
                             onDismiss: nil)
+            .presentPaywall(offering: self.$offeringBinding,
+                            webCheckoutOpened: self.webCheckoutOpened)
+            .presentPaywall(offering: self.$offeringBinding,
+                            urlOpened: self.urlOpened)
+            .presentPaywall(offering: self.$offeringBinding,
+                            onInteraction: self.interaction)
+            .presentPaywall(offering: self.$offeringBinding,
+                            onFlowEvent: self.flowEvent)
             .presentPaywall(offering: self.$offeringBinding,
                             fonts: self.fonts,
                             presentationMode: .sheet,
@@ -793,6 +917,10 @@ struct App: View {
             .onPurchaseCompleted(self.purchaseOrRestoreCompleted)
             .onPurchaseCompleted(self.purchaseCompleted)
             .onPurchaseCancelled(self.purchaseCancelled)
+            .onWebCheckoutOpened(self.webCheckoutOpened)
+            .onURLOpened(self.urlOpened)
+            .onPaywallInteraction(self.interaction)
+            .onFlowEvent(self.flowEvent)
             .onRestoreStarted(self.restoreStarted)
             .onRestoreCompleted(self.purchaseOrRestoreCompleted)
             .onRequestedDismissal(self.requestedDismissal)
@@ -833,6 +961,119 @@ struct App: View {
         }
     }
 
+}
+
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+func checkContextPurchaseAPI(offering: Offering) {
+    let purchase: PerformPurchaseWithContext = { context in
+        let _: Package = context.package
+        let _: PromotionalOffer? = context.promotionalOffer
+        return (userCancelled: false, error: nil)
+    }
+    let restore: PerformRestore = { (success: true, error: nil) }
+    let logic = MyAppPurchaseLogic(performPurchaseWithContext: purchase, performRestore: restore)
+    let makeLogic = MyAppPurchaseLogic.init(performPurchaseWithContext:performRestore:)
+    let _: MyAppPurchaseLogic = makeLogic(purchase, restore)
+    let _: PerformPurchase = logic.performPurchase
+    let _: PerformPurchaseWithContext = logic.performPurchaseWithContext
+    let _ = PaywallView()
+    let _ = PaywallView(offering: offering)
+    let _ = PaywallView(fonts: DefaultPaywallFontProvider(), displayCloseButton: true)
+    let _ = PaywallView(performRestore: restore)
+    let _ = PaywallView(offering: offering, performRestore: restore)
+    let _ = PaywallView(performPurchaseWithContext: nil, performRestore: restore)
+    let _ = PaywallView(offering: offering, performPurchaseWithContext: nil)
+    let optionalPurchase: PerformPurchaseWithContext? = purchase
+    let _ = PaywallView(performPurchaseWithContext: optionalPurchase)
+    let _ = PaywallView(offering: offering, performPurchaseWithContext: optionalPurchase, performRestore: restore)
+    let _ = PaywallView(performPurchaseWithContext: purchase, performRestore: restore)
+    let _ = PaywallView(offering: offering, performPurchaseWithContext: purchase)
+    let _ = PaywallView(performPurchaseWithContext: { _ in (userCancelled: true, error: nil) })
+    let _ = Text("").presentPaywallIfNeeded(requiredEntitlementIdentifier: "pro", myAppPurchaseLogic: logic)
+    let _ = Text("").paywallFooter(myAppPurchaseLogic: logic)
+    let _ = MyAppPurchaseLogic(performPurchaseWithContext: { _ in
+        (userCancelled: true, error: nil)
+    }) {
+        (success: true, error: nil)
+    }
+    let _ = PaywallView(performPurchaseWithContext: { _ in
+        (userCancelled: true, error: nil)
+    }) {
+        (success: true, error: nil)
+    }
+    let _ = PaywallView(offering: offering, performPurchaseWithContext: { _ in
+        (userCancelled: true, error: nil)
+    }) {
+        (success: true, error: nil)
+    }
+    let _ = PaywallView(performPurchaseWithContext: { context in
+        let _: Package = context.package
+        return (userCancelled: true, error: nil)
+    }, performRestore: restore)
+    let _ = PaywallView { (success: true, error: nil) }
+    let _ = PaywallView(offering: offering) { (success: true, error: nil) }
+}
+
+// Deliberately retain deprecation warnings here to exercise overload selection in ordinary client code.
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+func checkLegacyPurchaseOverloadPreferenceAPI(offering: Offering) {
+    let purchase: PerformPurchase = { _ in (userCancelled: true, error: nil) }
+    let restore: PerformRestore = { (success: true, error: nil) }
+    let makeLogic = MyAppPurchaseLogic.init
+    let _: MyAppPurchaseLogic = makeLogic(purchase, restore)
+    let _: MyAppPurchaseLogic = .init { _ in
+        (userCancelled: true, error: nil)
+    } performRestore: {
+        (success: true, error: nil)
+    }
+    let _: PaywallView = .init { _ in
+        (userCancelled: true, error: nil)
+    } performRestore: {
+        (success: true, error: nil)
+    }
+    let _: PaywallView = .init(offering: offering) { package in
+        let _: Package = package
+        return (userCancelled: true, error: nil)
+    } performRestore: {
+        (success: true, error: nil)
+    }
+}
+
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+@available(*, deprecated) // Ignore expected warnings while checking legacy source compatibility.
+func checkLegacyPurchaseAPI(offering: Offering) {
+    let restore: PerformRestore = { (success: true, error: nil) }
+    let _ = PaywallView(performPurchase: { _ in (userCancelled: true, error: nil) })
+    let _ = PaywallView(performPurchase: nil, performRestore: restore)
+    let _ = PaywallView(offering: offering, performPurchase: nil, performRestore: nil)
+    let _ = PaywallView { _ in (userCancelled: true, error: nil) }
+    let _ = PaywallView { (package: Package) in
+        (userCancelled: true, error: nil)
+    }
+    let _ = PaywallView { package in
+        let _: String = package.storeProduct.productIdentifier
+        return (userCancelled: true, error: nil)
+    }
+    let _ = PaywallView(offering: offering) { package in
+        let _: String = package.storeProduct.productIdentifier
+        return (userCancelled: true, error: nil)
+    }
+    let _ = MyAppPurchaseLogic(performPurchase: { _ in (userCancelled: true, error: nil) }, performRestore: restore)
+    let _ = MyAppPurchaseLogic { _ in
+        (userCancelled: true, error: nil)
+    } performRestore: {
+        (success: true, error: nil)
+    }
+    let _ = PaywallView { _ in
+        (userCancelled: true, error: nil)
+    } performRestore: {
+        (success: true, error: nil)
+    }
+    let _ = PaywallView(offering: offering) { _ in
+        (userCancelled: true, error: nil)
+    } performRestore: {
+        (success: true, error: nil)
+    }
 }
 
 private struct CustomFontProvider: PaywallFontProvider {

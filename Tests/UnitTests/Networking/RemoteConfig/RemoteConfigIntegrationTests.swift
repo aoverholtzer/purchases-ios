@@ -5,6 +5,8 @@
 //  Created by Rick van der Linden.
 //  Copyright © 2026 RevenueCat, Inc. All rights reserved.
 
+// swiftlint:disable file_length type_body_length function_body_length
+
 import Foundation
 import Nimble
 @preconcurrency @testable import RevenueCat
@@ -24,6 +26,7 @@ final class RemoteConfigIntegrationTests: TestCase {
     private var blobStore: RemoteConfigBlobStore!
     private var sourceProvider: RemoteConfigSourceProvider!
     private var downloader: MockIntegrationBlobDownloader!
+    private var dateProvider: MockCurrentDateProvider!
     private var remoteConfigAPI: RemoteConfigAPI!
     private var manager: RemoteConfigManager!
 
@@ -55,10 +58,12 @@ final class RemoteConfigIntegrationTests: TestCase {
         )
         self.sourceProvider = RemoteConfigSourceProvider(topicStore: self.diskCache)
         self.downloader = MockIntegrationBlobDownloader()
+        self.dateProvider = MockCurrentDateProvider()
         self.systemInfo = MockSystemInfo(finishTransactions: false)
         self.httpClient = MockHTTPClient(
             systemInfo: self.systemInfo,
             eTagManager: MockETagManager(),
+            tokenManager: MockTokenManager(),
             diagnosticsTracker: nil,
             sourceTestFile: #file
         )
@@ -67,7 +72,7 @@ final class RemoteConfigIntegrationTests: TestCase {
         self.remoteConfigAPI = RemoteConfigAPI(backendConfig: BackendConfiguration(
             httpClient: self.httpClient,
             operationDispatcher: self.operationDispatcher,
-            operationQueue: MockBackend.QueueProvider.createBackendQueue(),
+            operationQueue: MockBackend.QueueProvider.createQueue(for: .default),
             diagnosticsQueue: MockBackend.QueueProvider.createDiagnosticsQueue(),
             systemInfo: self.systemInfo,
             offlineCustomerInfoCreator: MockOfflineCustomerInfoCreator(),
@@ -82,6 +87,7 @@ final class RemoteConfigIntegrationTests: TestCase {
 
         self.manager = nil
         self.remoteConfigAPI = nil
+        self.dateProvider = nil
         self.downloader = nil
         self.sourceProvider = nil
         self.blobStore = nil
@@ -92,6 +98,322 @@ final class RemoteConfigIntegrationTests: TestCase {
         self.rootURL = nil
 
         try super.tearDownWithError()
+    }
+
+    func testAudiencesTopicWireNameMatchesBackend() {
+        expect(RemoteConfigTopic.audiences.wireName) == "audiences"
+    }
+
+    func testAudiencesTopicPrefetchesCanonicalDefaultBlobWithoutParsingPayload() async throws {
+        let opaquePayload = Data("not-json".utf8)
+        let ref = RCContainerTestData.blobRef(for: opaquePayload)
+        let source = Self.blobSource("primary")
+        let audiences: RemoteConfiguration.ConfigTopic = [
+            "default": .init(blobRef: ref, prefetch: true)
+        ]
+        let container = try Self.containerData(topics: .init(entries: [
+            RemoteConfigTopic.sources.wireName: Self.sourcesTopic(blobSources: [source]),
+            RemoteConfigTopic.audiences.wireName: audiences
+        ]))
+        await self.downloader.setResponse(.success(opaquePayload), for: source, ref: ref)
+
+        await self.refresh(with: container)
+        let topic = await self.manager.awaitTopicAndPrefetchBlobsReady(.audiences)
+        let prefetchedData = self.blobStore.read(ref: ref)
+        let defaultData = await self.manager.blobData(for: .audiences, itemKey: "default")
+
+        expect(topic?.keys.sorted()) == ["default"]
+        expect(topic?["default"]?.prefetch) == true
+        expect(prefetchedData) == opaquePayload
+        expect(defaultData) == opaquePayload
+    }
+
+    func testAudiencesProviderLoadsAudienceConfiguration() async throws {
+        let configData = #"""
+        {
+          "domain": "app",
+          "manifest": "v1.1787841634.audiences:LS8lu2_V_n16",
+          "active_topics": ["audiences"],
+          "prefetch_blobs": ["S_uSSVFaiTCvj2BIpm59ccs1aBHsJNGH"],
+          "topics": {
+            "audiences": {
+              "default": {
+                "blob_ref": "S_uSSVFaiTCvj2BIpm59ccs1aBHsJNGH",
+                "prefetch": true
+              }
+            }
+          }
+        }
+        """#.asData
+        let payload = #"""
+        {
+          "audf98ea481c76049a3": {
+            "id": "audf98ea481c76049a3",
+            "rules": {
+              "and": [
+                { "==": [{ "var": "platform" }, "ios"] },
+                { "==": [{ "var": "latest_auto_renew_intent" }, false] }
+              ]
+            }
+          },
+          "aud063b1964fd804276": {
+            "id": "aud063b1964fd804276",
+            "rules": { "==": [{ "var": "country" }, "PL"] }
+          }
+        }
+        """#.asData
+        let remoteConfiguration = try JSONDecoder.default.decode(RemoteConfiguration.self, from: configData)
+        let audiencesTopic = try XCTUnwrap(
+            remoteConfiguration.topics.entries[RemoteConfigTopic.audiences.wireName]
+        )
+        let defaultItem = try XCTUnwrap(audiencesTopic["default"])
+        let ref = RCContainerTestData.blobRef(for: payload)
+        var topic = audiencesTopic
+        topic["default"] = .init(blobRef: ref, prefetch: defaultItem.prefetch)
+        let container = try Self.containerData(
+            topics: .init(entries: [
+                RemoteConfigTopic.audiences.wireName: topic
+            ]),
+            contentElements: [(payload, .none)]
+        )
+
+        await self.refresh(with: container)
+
+        let configuration = try await AudiencesConfigProvider(manager: self.manager).configuration()
+
+        expect(configuration?.audiences.keys.sorted()) == [
+            "aud063b1964fd804276",
+            "audf98ea481c76049a3"
+        ]
+        let expectedRules =
+            #"{"and":[{"==":[{"var":"platform"},"ios"]},"# +
+            #"{"==":[{"var":"latest_auto_renew_intent"},false]}]}"#
+        expect(configuration?.audiences["audf98ea481c76049a3"]?.rules)
+            == expectedRules
+    }
+
+    func testAudiencesProviderReturnsNilWithoutDefaultBlob() async throws {
+        let container = try Self.containerData(topics: .init(entries: [
+            RemoteConfigTopic.audiences.wireName: [:]
+        ]))
+
+        await self.refresh(with: container)
+
+        let configuration = try await AudiencesConfigProvider(manager: self.manager).configuration()
+
+        expect(configuration).to(beNil())
+    }
+
+    func testAudiencesProviderRetriesStaleSnapshotBeforeReturningConfiguration() async throws {
+        let manager = MockRemoteConfigManager()
+        let payload = #"{ "aud_123": { "id": "aud_123", "rules": {} } }"#.asData
+        manager.stubbedTopics[.audiences] = [
+            "default": .init(blobRef: "audiences-ref")
+        ]
+        manager.stubbedBlobData[.audiences] = ["default": payload]
+
+        var didAdvanceGeneration = false
+        manager.onConfigGenerationRead = {
+            guard !didAdvanceGeneration else { return }
+            didAdvanceGeneration = true
+            manager.configGeneration += 1
+        }
+
+        let configuration = try await AudiencesConfigProvider(manager: manager).configuration()
+
+        expect(configuration).toNot(beNil())
+        expect(manager.invokedTopicCount).to(beGreaterThan(1))
+    }
+
+    func testAudiencesProviderDropsMalformedAudienceWithoutDroppingValidSiblings() async throws {
+        let payload = #"""
+        {
+            "aud_valid": { "id": "aud_valid", "rules": { "==": [1, 1] } },
+            "aud_invalid": { "id": "aud_invalid", "rules": [] }
+        }
+        """#.asData
+        let ref = RCContainerTestData.blobRef(for: payload)
+        let container = try Self.containerData(
+            topics: .init(entries: [
+                RemoteConfigTopic.audiences.wireName: [
+                    "default": .init(blobRef: ref, prefetch: true)
+                ]
+            ]),
+            contentElements: [(payload, .none)]
+        )
+
+        await self.refresh(with: container)
+
+        let configuration = try await AudiencesConfigProvider(manager: self.manager).configuration()
+
+        expect(configuration?.audiences) == [
+            "aud_valid": Audience(id: "aud_valid", rules: #"{"==":[1,1]}"#)
+        ]
+    }
+
+    func testAudiencesProviderAcceptsMismatchedMapKeyAndAudienceIdentifier() async throws {
+        let payload = #"{ "map_key": { "id": "different_id", "rules": {} } }"#.asData
+        let ref = RCContainerTestData.blobRef(for: payload)
+        let container = try Self.containerData(
+            topics: .init(entries: [
+                RemoteConfigTopic.audiences.wireName: [
+                    "default": .init(blobRef: ref, prefetch: true)
+                ]
+            ]),
+            contentElements: [(payload, .none)]
+        )
+
+        await self.refresh(with: container)
+
+        let configuration = try await AudiencesConfigProvider(manager: self.manager).configuration()
+
+        expect(configuration?.audiences["map_key"]) == Audience(id: "different_id", rules: "{}")
+    }
+
+    func testAdRewardsProviderReadsInlineBlobWithMultipleRewardsAndExactLookup() async throws {
+        let payload = Self.adRewardsPayload
+        let ref = RCContainerTestData.blobRef(for: payload)
+        let container = try Self.containerData(
+            topics: .init(entries: [
+                RemoteConfigTopic.adRewards.wireName: Self.adRewardsTopic(ref: ref)
+            ]),
+            contentElements: [(payload, .none)]
+        )
+
+        await self.refresh(with: container)
+        let provider = ConfiguredAdRewardsProvider(manager: self.manager)
+        let maybeRewards = await provider.rewards(forAdUnitId: "rewarded-ad-unit")
+        let differentlyCasedRewards = await provider.rewards(forAdUnitId: "REWARDED-AD-UNIT")
+        let rewards = try XCTUnwrap(maybeRewards)
+        let requestedURLs = await self.downloader.requestedURLs()
+
+        expect(rewards.reward?.virtualCurrency?.code) == "coins"
+        expect(rewards.reward?.virtualCurrency?.amount) == 10
+        expect(rewards.moreRewards.first?.entitlement?.identifier) == "premium"
+        expect(rewards.moreRewards.first?.entitlement?.duration) == 30 * 60
+        expect(differentlyCasedRewards) == .noConfiguredReward
+        expect(requestedURLs).to(beEmpty())
+    }
+
+    func testAdRewardsProviderDownloadsBlobWhenContainerOmitsBinaryElement() async throws {
+        let payload = Self.adRewardsPayload
+        let ref = RCContainerTestData.blobRef(for: payload)
+        let source = Self.blobSource("primary")
+        let container = try Self.containerData(topics: .init(entries: [
+            RemoteConfigTopic.sources.wireName: Self.sourcesTopic(blobSources: [source]),
+            RemoteConfigTopic.adRewards.wireName: Self.adRewardsTopic(ref: ref)
+        ]))
+        await self.downloader.setResponse(.success(payload), for: source, ref: ref)
+
+        await self.refresh(with: container)
+        let rewards = await ConfiguredAdRewardsProvider(manager: self.manager)
+            .rewards(forAdUnitId: "rewarded-ad-unit")
+        let requestedURLStrings = await self.downloader.requestedURLStrings()
+
+        expect(rewards?.reward?.virtualCurrency?.amount) == 10
+        expect(requestedURLStrings) == [Self.url(source, ref: ref)]
+        expect(self.blobStore.read(ref: ref)) == payload
+    }
+
+    func testAdRewardsProviderReturnsNilAfterHashVerificationFailure() async throws {
+        let initialPayload = Self.adRewardsPayload
+        let initialRef = RCContainerTestData.blobRef(for: initialPayload)
+        let initialContainer = try Self.containerData(
+            topics: .init(entries: [
+                RemoteConfigTopic.adRewards.wireName: Self.adRewardsTopic(ref: initialRef)
+            ]),
+            contentElements: [(initialPayload, .none)]
+        )
+        await self.refresh(with: initialContainer)
+        let provider = ConfiguredAdRewardsProvider(manager: self.manager)
+        let initialRewards = await provider.rewards(forAdUnitId: "rewarded-ad-unit")
+
+        let expectedPayload = #"""
+        {"rewarded-ad-unit":{"reward":{"type":"virtual_currency","code":"coins","amount":20}}}
+        """#.asData
+        let invalidPayload = #"{"tampered":true}"#.asData
+        let expectedRef = RCContainerTestData.blobRef(for: expectedPayload)
+        let source = Self.blobSource("primary")
+        let replacementContainer = try Self.containerData(topics: .init(entries: [
+            RemoteConfigTopic.sources.wireName: Self.sourcesTopic(blobSources: [source]),
+            RemoteConfigTopic.adRewards.wireName: Self.adRewardsTopic(ref: expectedRef)
+        ]))
+        await self.downloader.setResponse(.success(invalidPayload), for: source, ref: expectedRef)
+        self.mockRemoteConfigResponse(body: replacementContainer)
+        self.manager.refreshRemoteConfig(fetchContext: .foreground, isAppBackgrounded: false)
+        await self.waitForRemoteConfigRequestCount(2)
+        await expect(self.diskCache.read()?.topics.entries[RemoteConfigTopic.adRewards.wireName]?["default"]?.blobRef)
+            .toEventually(equal(expectedRef), timeout: Self.pollTimeout, pollInterval: Self.pollInterval)
+
+        let rewards = await provider.rewards(forAdUnitId: "rewarded-ad-unit")
+
+        expect(initialRewards?.reward?.virtualCurrency?.amount) == 10
+        expect(rewards).to(beNil())
+        expect(self.blobStore.read(ref: expectedRef)).to(beNil())
+    }
+
+    func testAdRewardsProviderKeepsUnchangedTopicOmittedFromIncrementalResponse() async throws {
+        let payload = Self.adRewardsPayload
+        let ref = RCContainerTestData.blobRef(for: payload)
+        let initialContainer = try Self.containerData(
+            topics: .init(entries: [
+                RemoteConfigTopic.adRewards.wireName: Self.adRewardsTopic(ref: ref)
+            ]),
+            contentElements: [(payload, .none)]
+        )
+        await self.refresh(with: initialContainer)
+
+        let unchangedConfiguration = RemoteConfiguration(
+            domain: RemoteConfiguration.defaultDomain,
+            manifest: "v1.1710000200.ad_rewards:etag1",
+            activeTopics: [RemoteConfigTopic.adRewards.wireName]
+        )
+        let unchangedContainer = try RCContainerTestData.compressedContainer(
+            config: JSONEncoder.default.encode(unchangedConfiguration)
+        )
+        self.mockRemoteConfigResponse(body: unchangedContainer)
+        self.manager.refreshRemoteConfig(fetchContext: .foreground, isAppBackgrounded: false)
+        await self.waitForRemoteConfigRequestCount(2)
+        await self.waitForPersistedManifest(unchangedConfiguration.manifest)
+
+        let rewards = await ConfiguredAdRewardsProvider(manager: self.manager)
+            .rewards(forAdUnitId: "rewarded-ad-unit")
+
+        expect(rewards?.reward?.virtualCurrency?.amount) == 10
+        expect(self.blobStore.read(ref: ref)) == payload
+    }
+
+    func testAdRewardsProviderClearsCachedConfigurationWhenTopicIsRemoved() async throws {
+        let payload = Self.adRewardsPayload
+        let ref = RCContainerTestData.blobRef(for: payload)
+        let initialContainer = try Self.containerData(
+            topics: .init(entries: [
+                RemoteConfigTopic.adRewards.wireName: Self.adRewardsTopic(ref: ref)
+            ]),
+            contentElements: [(payload, .none)]
+        )
+        await self.refresh(with: initialContainer)
+        let provider = ConfiguredAdRewardsProvider(manager: self.manager)
+        let initialRewards = await provider.rewards(forAdUnitId: "rewarded-ad-unit")
+        expect(initialRewards).toNot(beNil())
+
+        let removedConfiguration = RemoteConfiguration(
+            domain: RemoteConfiguration.defaultDomain,
+            manifest: "v1.1710000200",
+            activeTopics: []
+        )
+        let removedContainer = try RCContainerTestData.compressedContainer(
+            config: JSONEncoder.default.encode(removedConfiguration)
+        )
+        self.mockRemoteConfigResponse(body: removedContainer)
+        self.manager.refreshRemoteConfig(fetchContext: .foreground, isAppBackgrounded: false)
+        await self.waitForRemoteConfigRequestCount(2)
+        await self.waitForPersistedManifest(removedConfiguration.manifest)
+
+        let rewards = await provider.rewards(forAdUnitId: "rewarded-ad-unit")
+
+        expect(rewards) == .noConfiguredReward
+        expect(self.diskCache.read()?.topics.entries[RemoteConfigTopic.adRewards.wireName]).to(beNil())
     }
 
     func testUncompressedConfigAndInlineBlobCanBeReadThroughFacade() async throws {
@@ -431,6 +753,71 @@ final class RemoteConfigIntegrationTests: TestCase {
         expect(self.blobStore.cachedRefs()).to(beEmpty())
     }
 
+    func testFirstRequestDoesNotSendLastRefreshTimeHeader() async {
+        self.mockRemoteConfigResponse(statusCode: .noContent, body: Data())
+
+        self.manager.refreshRemoteConfig(fetchContext: .appStart, isAppBackgrounded: false)
+        await self.waitForRemoteConfigRequestCount(1)
+
+        expect(self.remoteConfigCalls.first?.headers[HTTPClient.RequestHeader.lastRefreshTime.rawValue]).to(beNil())
+    }
+
+    func testRequestSendsLastRefreshTimeHeaderAfterSuccessfulConfigIsStored() async throws {
+        let container = try Self.containerData(topics: Self.workflowTopic(ref: "unused"))
+        let serverRequestTime = Date(timeIntervalSince1970: 50)
+
+        await self.refresh(with: container, requestDate: serverRequestTime)
+
+        self.mockRemoteConfigResponse(statusCode: .noContent, body: Data())
+        self.manager.refreshRemoteConfig(fetchContext: .foreground, isAppBackgrounded: false)
+        await self.waitForRemoteConfigRequestCount(2)
+
+        expect(self.remoteConfigCalls.first?.headers[HTTPClient.RequestHeader.lastRefreshTime.rawValue]).to(beNil())
+        expect(self.remoteConfigCalls.last?.headers[HTTPClient.RequestHeader.lastRefreshTime.rawValue])
+            == serverRequestTime.millisecondsSince1970.description
+    }
+
+    func testNoContentResponseAdvancesLastRefreshTimeHeader() async throws {
+        let container = try Self.containerData(topics: Self.workflowTopic(ref: "unused"))
+        let firstServerRequestTime = Date(timeIntervalSince1970: 50)
+        self.dateProvider.advance(by: 100)
+        await self.refresh(with: container, requestDate: firstServerRequestTime)
+
+        let secondServerRequestTime = Date(timeIntervalSince1970: 75)
+        self.dateProvider.advance(by: 123)
+        self.mockRemoteConfigResponse(
+            statusCode: .noContent,
+            body: Data(),
+            requestDate: secondServerRequestTime
+        )
+        self.manager.refreshRemoteConfig(fetchContext: .foreground, isAppBackgrounded: false)
+        await self.waitForRemoteConfigRequestCount(2)
+        await self.waitForStoredRefreshTime(75_000)
+
+        self.manager.refreshRemoteConfig(fetchContext: .foreground, isAppBackgrounded: false)
+        await self.waitForRemoteConfigRequestCount(3)
+
+        expect(self.remoteConfigCalls[0].headers[HTTPClient.RequestHeader.lastRefreshTime.rawValue]).to(beNil())
+        expect(self.remoteConfigCalls[1].headers[HTTPClient.RequestHeader.lastRefreshTime.rawValue]) == "50000"
+        expect(self.remoteConfigCalls[2].headers[HTTPClient.RequestHeader.lastRefreshTime.rawValue]) == "75000"
+    }
+
+    func testErrorResponseDoesNotAddLastRefreshTimeHeader() async {
+        self.mockRemoteConfigError(Self.serverError)
+        self.mockRemoteConfigFallbackError(Self.serverError)
+
+        self.manager.refreshRemoteConfig(fetchContext: .appStart, isAppBackgrounded: false)
+        await self.waitForRemoteConfigRequestCount(1)
+        await self.waitForRemoteConfigFallbackRequestCount(1)
+
+        self.mockRemoteConfigResponse(statusCode: .noContent, body: Data())
+        self.manager.refreshRemoteConfig(fetchContext: .appStart, isAppBackgrounded: false)
+        await self.waitForRemoteConfigRequestCount(2)
+
+        expect(self.remoteConfigCalls[0].headers[HTTPClient.RequestHeader.lastRefreshTime.rawValue]).to(beNil())
+        expect(self.remoteConfigCalls[1].headers[HTTPClient.RequestHeader.lastRefreshTime.rawValue]).to(beNil())
+    }
+
     func testInformationalFailedVerificationStillPersistsResponse() async throws {
         let blob = #"{"workflow":"informational"}"#.asData
         let ref = RCContainerTestData.blobRef(for: blob)
@@ -439,7 +826,7 @@ final class RemoteConfigIntegrationTests: TestCase {
             contentElements: [(blob, .none)]
         )
 
-        await self.refresh(with: container, verificationResult: .failed)
+        await self.refresh(with: container, verificationResult: .failed(.unknown))
 
         expect(self.diskCache.read()?.manifest) == Self.manifest
         let data = await self.manager.blobData(for: .workflows, itemKey: "default")
@@ -530,7 +917,7 @@ final class RemoteConfigIntegrationTests: TestCase {
         expect(secondData) == blob
     }
 
-    func testEndpointDisabledPreventsReadTriggeredNetworkWork() async throws {
+    func testClientErrorAllowsReadTriggeredNetworkWork() async throws {
         self.mockRemoteConfigError(Self.disablingNetworkError)
 
         self.manager.refreshRemoteConfig(fetchContext: .appStart, isAppBackgrounded: false)
@@ -541,11 +928,55 @@ final class RemoteConfigIntegrationTests: TestCase {
 
         expect(topic).to(beNil())
         expect(data).to(beNil())
-        expect(self.manager.isDisabled) == true
         let requestedURLs = await self.downloader.requestedURLs()
 
-        expect(self.remoteConfigRequestCount) == 1
+        expect(self.remoteConfigRequestCount) == 2
         expect(requestedURLs).to(beEmpty())
+    }
+
+    func testUiConfigProviderUsesPartsCommittedByRefreshWhenCachedTopicIsEmpty() async throws {
+        let app = #"{"colors": {}, "fonts": {}}"#.asData
+        let localizations = #"{"en_US": {"day": "Day"}}"#.asData
+        let variableConfig = #"{"variable_compatibility_map": {}, "function_compatibility_map": {}}"#.asData
+        let customVariables = #"{}"#.asData
+        let blobs = [app, localizations, variableConfig, customVariables]
+        let container = try Self.containerData(
+            topics: .init(entries: [
+                RemoteConfigTopic.uiConfig.wireName: [
+                    "app": .init(blobRef: RCContainerTestData.blobRef(for: app)),
+                    "localizations": .init(blobRef: RCContainerTestData.blobRef(for: localizations)),
+                    "variable_config": .init(blobRef: RCContainerTestData.blobRef(for: variableConfig)),
+                    "custom_variables": .init(blobRef: RCContainerTestData.blobRef(for: customVariables))
+                ]
+            ]),
+            contentElements: blobs.map { ($0, .none) }
+        )
+        self.diskCache.write(PersistedRemoteConfiguration(
+            manifest: "v1.1710000000.ui_config:etag0",
+            activeTopics: [RemoteConfigTopic.uiConfig.wireName],
+            topics: .init(entries: [RemoteConfigTopic.uiConfig.wireName: [:]])
+        ))
+        self.mockRemoteConfigResponse(body: container, delay: .milliseconds(200))
+        self.manager.refreshRemoteConfig(fetchContext: .appStart, isAppBackgrounded: false)
+        await self.waitForRemoteConfigRequestCount(1)
+
+        let uiConfig = await UiConfigProvider(manager: self.manager).getUiConfig()
+
+        expect(uiConfig).toNot(beNil())
+        expect(self.remoteConfigRequestCount) == 1
+        self.logger.verifyMessageWasNotLogged(
+            Strings.remoteConfig.mergeItemsBlobDataUnavailableItems(
+                topic: .uiConfig,
+                itemKeys: ["app", "localizations", "variable_config", "custom_variables"]
+            ),
+            level: .warn,
+            allowNoMessages: true
+        )
+        self.logger.verifyMessageWasNotLogged(
+            Strings.remoteConfig.uiConfigMissingRequiredPart,
+            level: .warn,
+            allowNoMessages: true
+        )
     }
 
     func testMalformedRawContainerResponseDoesNotPersistConfigOrBlobs() async throws {
@@ -564,10 +995,36 @@ private extension RemoteConfigIntegrationTests {
 
     static let manifest = "v1.1710000100.workflows:etag1,sources:etag1"
 
+    static let adRewardsPayload = #"""
+    {
+      "rewarded-ad-unit": {
+        "reward": {
+          "type": "virtual_currency",
+          "code": "coins",
+          "amount": 10
+        },
+        "more_rewards": [
+          {
+            "type": "entitlement",
+            "identifier": "premium",
+            "duration_in_seconds": 1800
+          }
+        ]
+      }
+    }
+    """#.asData
+
     static var disablingNetworkError: NetworkError {
         return .errorResponse(
             .init(code: .unknownError, originalCode: BackendErrorCode.unknownError.rawValue),
             .invalidRequest
+        )
+    }
+
+    static var serverError: NetworkError {
+        return .errorResponse(
+            .init(code: .unknownError, originalCode: BackendErrorCode.unknownError.rawValue),
+            .internalServerError
         )
     }
 
@@ -581,15 +1038,21 @@ private extension RemoteConfigIntegrationTests {
                 sourceProvider: self.sourceProvider,
                 downloader: self.downloader
             ),
-            currentUserProvider: MockCurrentUserProvider(mockAppUserID: "integration-test-user")
+            currentUserProvider: MockCurrentUserProvider(mockAppUserID: "integration-test-user"),
+            dateProvider: self.dateProvider
         )
     }
 
     func refresh(
         with body: Data,
-        verificationResult: VerificationResult = .verified
+        verificationResult: SignatureVerificationResult = .verified,
+        requestDate: Date? = nil
     ) async {
-        self.mockRemoteConfigResponse(body: body, verificationResult: verificationResult)
+        self.mockRemoteConfigResponse(
+            body: body,
+            verificationResult: verificationResult,
+            requestDate: requestDate
+        )
 
         self.manager.refreshRemoteConfig(fetchContext: .appStart, isAppBackgrounded: false)
         await self.waitForRemoteConfigRequestCount(1)
@@ -598,7 +1061,7 @@ private extension RemoteConfigIntegrationTests {
 
     func refreshFromFallback(
         with body: Data,
-        verificationResult: VerificationResult = .verified
+        verificationResult: SignatureVerificationResult = .verified
     ) async {
         self.mockRemoteConfigError(.errorResponse(
             .init(code: .unknownError, originalCode: BackendErrorCode.unknownError.rawValue),
@@ -615,21 +1078,33 @@ private extension RemoteConfigIntegrationTests {
     func mockRemoteConfigResponse(
         statusCode: HTTPStatusCode = .success,
         body: Data,
-        verificationResult: VerificationResult = .verified
+        verificationResult: SignatureVerificationResult = .verified,
+        requestDate: Date? = nil,
+        delay: DispatchTimeInterval = .never
     ) {
+        let responseHeaders: HTTPResponse.Headers = [
+            HTTPClient.ResponseHeader.requestDate.rawValue:
+                requestDate?.millisecondsSince1970.description
+        ].compactMapValues { $0 }
         self.httpClient.mock(
             requestPath: HTTPRequest.Path.remoteConfig(domain: RemoteConfiguration.defaultDomain),
-            response: .init(statusCode: statusCode, body: body, verificationResult: verificationResult)
+            response: .init(
+                statusCode: statusCode,
+                body: body,
+                responseHeaders: responseHeaders,
+                verificationResult: verificationResult,
+                delay: delay
+            )
         )
     }
 
     func mockRemoteConfigFallbackResponse(
         statusCode: HTTPStatusCode = .success,
         body: Data,
-        verificationResult: VerificationResult = .verified
+        verificationResult: SignatureVerificationResult = .verified
     ) {
         self.httpClient.mock(
-            requestPath: HTTPRequest.FallbackPath.remoteConfig(domain: RemoteConfiguration.defaultDomain),
+            requestPath: HTTPRequest.Path.remoteConfigFallback(domain: RemoteConfiguration.defaultDomain),
             response: .init(statusCode: statusCode, body: body, verificationResult: verificationResult)
         )
     }
@@ -641,16 +1116,29 @@ private extension RemoteConfigIntegrationTests {
         )
     }
 
+    func mockRemoteConfigFallbackError(_ error: NetworkError) {
+        self.httpClient.mock(
+            requestPath: HTTPRequest.Path.remoteConfigFallback(domain: RemoteConfiguration.defaultDomain),
+            response: .init(error: error)
+        )
+    }
+
     var remoteConfigRequestCount: Int {
+        return self.remoteConfigCalls.count
+    }
+
+    var remoteConfigCalls: [MockHTTPClient.Call] {
+        let url = HTTPRequest.Path.remoteConfig(domain: RemoteConfiguration.defaultDomain).url(preferIAMPath: false)
         return self.httpClient.calls.filter {
-            $0.request.path.url == HTTPRequest.Path.remoteConfig(domain: RemoteConfiguration.defaultDomain).url
-        }.count
+            $0.request.path.url(preferIAMPath: false) == url
+        }
     }
 
     var remoteConfigFallbackRequestCount: Int {
+        let fallbackURL = HTTPRequest.Path.remoteConfigFallback(domain: RemoteConfiguration.defaultDomain)
+                                                  .url(preferIAMPath: false)
         return self.httpClient.calls.filter {
-            $0.request.path.url
-                == HTTPRequest.FallbackPath.remoteConfig(domain: RemoteConfiguration.defaultDomain).url
+            $0.request.path.url(preferIAMPath: false) == fallbackURL
         }.count
     }
 
@@ -682,6 +1170,15 @@ private extension RemoteConfigIntegrationTests {
     ) async {
         await expect(file: file, line: line, self.diskCache.read()?.manifest)
             .toEventually(equal(manifest), timeout: Self.pollTimeout, pollInterval: Self.pollInterval)
+    }
+
+    func waitForStoredRefreshTime(
+        _ milliseconds: UInt64,
+        file: FileString = #filePath,
+        line: UInt = #line
+    ) async {
+        await expect(file: file, line: line, self.diskCache.read()?.lastRefreshTimeMilliseconds)
+            .toEventually(equal(milliseconds), timeout: Self.pollTimeout, pollInterval: Self.pollInterval)
     }
 
     /// Waits until the blob store reflects the expected refs.
@@ -756,6 +1253,12 @@ private extension RemoteConfigIntegrationTests {
 
     static func workflowTopic(items: RemoteConfiguration.ConfigTopic) -> RemoteConfiguration.ConfigTopic {
         return items
+    }
+
+    static func adRewardsTopic(ref: String) -> RemoteConfiguration.ConfigTopic {
+        return [
+            "default": .init(blobRef: ref, prefetch: true)
+        ]
     }
 
     static func sourcesTopic(

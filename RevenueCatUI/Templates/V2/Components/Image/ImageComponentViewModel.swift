@@ -59,13 +59,15 @@ class ImageComponentViewModel {
         customVariables: [String: CustomVariableValue],
         stateValues: [String: PaywallComponent.ConditionValue] = [:],
         stateDefaults: [String: PaywallComponent.ConditionValue] = [:],
+        windowSize: CGSize? = nil,
         colorScheme: ColorScheme
     ) -> ImageComponentStyle {
         let conditionContext = self.uiConfigProvider.conditionContext(
             selectedPackageId: selectedPackageId,
             customVariables: customVariables,
             stateValues: stateValues,
-            stateDefaults: stateDefaults
+            stateDefaults: stateDefaults,
+            windowSize: windowSize
         )
 
         let localizedPartial = LocalizedImagePartial.buildPartial(
@@ -105,6 +107,7 @@ class ImageComponentViewModel {
         customVariables: [String: CustomVariableValue],
         stateValues: [String: PaywallComponent.ConditionValue] = [:],
         stateDefaults: [String: PaywallComponent.ConditionValue] = [:],
+        windowSize: CGSize? = nil,
         colorScheme: ColorScheme,
         @ViewBuilder apply: @escaping (ImageComponentStyle) -> some View
     ) -> some View {
@@ -117,6 +120,7 @@ class ImageComponentViewModel {
             customVariables: customVariables,
             stateValues: stateValues,
             stateDefaults: stateDefaults,
+            windowSize: windowSize,
             colorScheme: colorScheme
         )
         apply(style)
@@ -177,10 +181,7 @@ struct ImageComponentStyle {
     let heightLight: Int
     let widthDark: Int?
     let heightDark: Int?
-    let url: URL
-    let lowResUrl: URL?
-    let darkUrl: URL?
-    let darkLowResUrl: URL?
+    let source: PaywallComponent.ThemeImageUrls
     let size: PaywallComponent.Size
     let shape: ShapeModifier.Shape?
     let colorOverlay: DisplayableColorScheme?
@@ -209,10 +210,7 @@ struct ImageComponentStyle {
         self.heightLight = source.light.height
         self.widthDark = source.dark?.width
         self.heightDark = source.dark?.height
-        self.url = source.light.heic
-        self.lowResUrl = source.light.heicLowRes
-        self.darkUrl = source.dark?.heic
-        self.darkLowResUrl = source.dark?.heicLowRes
+        self.source = source
         self.size = size
         self.shape = maskShape?.shape
         self.colorOverlay = colorOverlay?.asDisplayable(uiConfigProvider: uiConfigProvider)

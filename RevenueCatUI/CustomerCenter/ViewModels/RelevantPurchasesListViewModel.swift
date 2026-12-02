@@ -28,9 +28,7 @@ final class RelevantPurchasesListViewModel: BaseManageSubscriptionViewModel {
 
     let shouldShowSeeAllPurchases: Bool
 
-    override var relevantPathsForPurchase: [CustomerCenterConfigData.HelpPath] {
-        paths.relevantPaths(for: nil, allowMissingPurchase: allowMissingPurchase)
-    }
+    override var helpPathPurchase: PurchaseInformation? { nil }
 
     init(
         screen: CustomerCenterConfigData.Screen,
@@ -38,7 +36,8 @@ final class RelevantPurchasesListViewModel: BaseManageSubscriptionViewModel {
         shouldShowSeeAllPurchases: Bool,
         refundRequestStatus: RefundRequestStatus? = nil,
         purchasesProvider: CustomerCenterPurchasesType,
-        loadPromotionalOfferUseCase: LoadPromotionalOfferUseCaseType? = nil) {
+        loadPromotionalOfferUseCase: LoadPromotionalOfferUseCaseType? = nil,
+        localization: CustomerCenterConfigData.Localization = .default) {
             self.shouldShowSeeAllPurchases = shouldShowSeeAllPurchases
 
             super.init(
@@ -47,9 +46,15 @@ final class RelevantPurchasesListViewModel: BaseManageSubscriptionViewModel {
                 purchaseInformation: nil,
                 refundRequestStatus: refundRequestStatus,
                 purchasesProvider: purchasesProvider,
-                loadPromotionalOfferUseCase: loadPromotionalOfferUseCase
+                loadPromotionalOfferUseCase: loadPromotionalOfferUseCase,
+                localization: localization
             )
         }
+
+    func updateSelectedPurchase(using customerInfoViewModel: CustomerCenterViewModel) {
+        guard let selected = purchaseInformation else { return }
+        purchaseInformation = customerInfoViewModel.purchase(matching: selected)
+    }
 
     // Used for Previews
     convenience init(

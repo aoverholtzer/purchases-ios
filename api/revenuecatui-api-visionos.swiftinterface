@@ -109,6 +109,24 @@ extension RevenueCatUI.CustomVariableValue : Swift.ExpressibleByStringLiteral {
   public typealias UnicodeScalarLiteralType = Swift.String
 }
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+extension RevenueCatUI.CustomVariableValue : Swift.ExpressibleByIntegerLiteral {
+  public init(integerLiteral value: Swift.Int64)
+  @available(iOS 15.0, tvOS 15.0, watchOS 8.0, macOS 12.0, *)
+  public typealias IntegerLiteralType = Swift.Int64
+}
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+extension RevenueCatUI.CustomVariableValue : Swift.ExpressibleByFloatLiteral {
+  public init(floatLiteral value: Swift.Double)
+  @available(iOS 15.0, tvOS 15.0, watchOS 8.0, macOS 12.0, *)
+  public typealias FloatLiteralType = Swift.Double
+}
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+extension RevenueCatUI.CustomVariableValue : Swift.ExpressibleByBooleanLiteral {
+  public init(booleanLiteral value: Swift.Bool)
+  @available(iOS 15.0, tvOS 15.0, watchOS 8.0, macOS 12.0, *)
+  public typealias BooleanLiteralType = Swift.Bool
+}
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 extension SwiftUICore.EnvironmentValues {
   public var customPaywallVariables: [Swift.String : RevenueCatUI.CustomVariableValue] {
     get
@@ -119,6 +137,54 @@ extension SwiftUICore.EnvironmentValues {
 extension SwiftUICore.View {
   @_Concurrency.MainActor @preconcurrency public func customPaywallVariables(_ variables: [Swift.String : RevenueCatUI.CustomVariableValue]) -> some SwiftUICore.View
   
+}
+public typealias FlowEventHandler = @_Concurrency.MainActor @Sendable (_ event: RevenueCatUI.FlowEvent) -> Swift.Void
+@_hasMissingDesignatedInitializers @objc(RCFlowEvent) final public class FlowEvent : ObjectiveC.NSObject, @unchecked Swift.Sendable {
+  @objc final public let rawProperties: [Swift.String : Any]
+  final public func property<Value>(for key: RevenueCatUI.FlowEvent.Key<Value>) -> Value?
+  @objc override final public func isEqual(_ object: Any?) -> Swift.Bool
+  @objc override final public var hash: Swift.Int {
+    @objc get
+  }
+  @objc override final public var description: Swift.String {
+    @objc get
+  }
+  public struct Key<Value> : Swift.Sendable {
+    public let name: Swift.String
+  }
+  public struct Keys {
+    public static let eventType: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let timestamp: RevenueCatUI.FlowEvent.Key<Swift.UInt64>
+    public static let flowId: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let flowName: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let stepId: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let stepType: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let screenType: RevenueCatUI.FlowEvent.Key<[Swift.String]>
+    public static let screenName: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let traceId: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let locale: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let experimentId: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let experimentVariant: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let fromStepId: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let toStepId: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let entryReason: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let isFirstStep: RevenueCatUI.FlowEvent.Key<Swift.Bool>
+    public static let isLastStep: RevenueCatUI.FlowEvent.Key<Swift.Bool>
+    public static let paywallId: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let offeringId: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let paywallRevision: RevenueCatUI.FlowEvent.Key<Swift.Int>
+    public static let sessionId: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let displayMode: RevenueCatUI.FlowEvent.Key<Swift.String>
+    public static let darkMode: RevenueCatUI.FlowEvent.Key<Swift.Bool>
+  }
+  public struct EventTypes {
+    public static let flowStepStarted: Swift.String
+    public static let flowStepCompleted: Swift.String
+    public static let flowClose: Swift.String
+    public static let paywallImpression: Swift.String
+    public static let paywallClose: Swift.String
+  }
+  @objc deinit
 }
 public struct ResumeAction : Swift.Sendable {
   public init(action: @escaping @Sendable (Swift.Bool) -> Swift.Void)
@@ -157,11 +223,70 @@ open class CustomPaywallFontProvider : RevenueCatUI.PaywallFontProvider {
   open func font(for textStyle: SwiftUICore.Font.TextStyle) -> SwiftUICore.Font
   @objc deinit
 }
+public typealias PaywallInteractionHandler = @_Concurrency.MainActor @Sendable (_ event: RevenueCatUI.PaywallInteractionEvent) -> Swift.Void
+@_hasMissingDesignatedInitializers @objc(RCPaywallInteractionEvent) final public class PaywallInteractionEvent : ObjectiveC.NSObject, @unchecked Swift.Sendable {
+  @objc final public let rawProperties: [Swift.String : Any]
+  final public func property<Value>(for key: RevenueCatUI.PaywallInteractionEvent.Key<Value>) -> Value?
+  @objc override final public func isEqual(_ object: Any?) -> Swift.Bool
+  @objc override final public var hash: Swift.Int {
+    @objc get
+  }
+  @objc override final public var description: Swift.String {
+    @objc get
+  }
+  public struct Key<Value> : Swift.Sendable {
+    public let name: Swift.String
+  }
+  public struct Keys {
+    public static let timestamp: RevenueCatUI.PaywallInteractionEvent.Key<Swift.UInt64>
+    public static let sessionId: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let offeringId: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let paywallId: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let paywallRevision: RevenueCatUI.PaywallInteractionEvent.Key<Swift.Int>
+    public static let displayMode: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let darkMode: RevenueCatUI.PaywallInteractionEvent.Key<Swift.Bool>
+    public static let locale: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let componentType: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let componentValue: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let componentName: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let componentUrl: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let originIndex: RevenueCatUI.PaywallInteractionEvent.Key<Swift.Int>
+    public static let destinationIndex: RevenueCatUI.PaywallInteractionEvent.Key<Swift.Int>
+    public static let originContextName: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let destinationContextName: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let defaultIndex: RevenueCatUI.PaywallInteractionEvent.Key<Swift.Int>
+    public static let originPackageId: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let destinationPackageId: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let defaultPackageId: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let currentPackageId: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let resultingPackageId: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let originProductId: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let destinationProductId: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let defaultProductId: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let currentProductId: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+    public static let resultingProductId: RevenueCatUI.PaywallInteractionEvent.Key<Swift.String>
+  }
+  public struct ComponentTypes {
+    public static let tab: Swift.String
+    public static let `switch`: Swift.String
+    public static let carousel: Swift.String
+    public static let button: Swift.String
+    public static let text: Swift.String
+    public static let package: Swift.String
+    public static let packageSelectionSheet: Swift.String
+    public static let purchaseButton: Swift.String
+  }
+  @objc deinit
+}
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 @available(tvOS, unavailable, message: "RevenueCatUI does not support tvOS yet")
 @_Concurrency.MainActor @preconcurrency public struct PaywallView : SwiftUICore.View {
-  @_Concurrency.MainActor @preconcurrency public init(fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), displayCloseButton: Swift.Bool = false, performPurchase: RevenueCatUI.PerformPurchase? = nil, performRestore: RevenueCatUI.PerformRestore? = nil)
-  @_Concurrency.MainActor @preconcurrency public init(offering: RevenueCat.Offering, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), displayCloseButton: Swift.Bool = false, performPurchase: RevenueCatUI.PerformPurchase? = nil, performRestore: RevenueCatUI.PerformRestore? = nil)
+  @available(*, deprecated, message: "Use the initializer with performPurchaseWithContext instead.")
+  @_Concurrency.MainActor @preconcurrency public init(fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), displayCloseButton: Swift.Bool = false, performPurchase: RevenueCatUI.PerformPurchase?, performRestore: RevenueCatUI.PerformRestore? = nil)
+  @available(*, deprecated, message: "Use the initializer with performPurchaseWithContext instead.")
+  @_Concurrency.MainActor @preconcurrency public init(offering: RevenueCat.Offering, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), displayCloseButton: Swift.Bool = false, performPurchase: RevenueCatUI.PerformPurchase?, performRestore: RevenueCatUI.PerformRestore? = nil)
+  @_disfavoredOverload @_Concurrency.MainActor @preconcurrency public init(fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), displayCloseButton: Swift.Bool = false, performPurchaseWithContext: RevenueCatUI.PerformPurchaseWithContext? = nil, performRestore: RevenueCatUI.PerformRestore? = nil)
+  @_disfavoredOverload @_Concurrency.MainActor @preconcurrency public init(offering: RevenueCat.Offering, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), displayCloseButton: Swift.Bool = false, performPurchaseWithContext: RevenueCatUI.PerformPurchaseWithContext? = nil, performRestore: RevenueCatUI.PerformRestore? = nil)
   @_Concurrency.MainActor @preconcurrency public var body: some SwiftUICore.View {
     get
   }
@@ -181,7 +306,11 @@ extension RevenueCat.Purchases {
 }
 @_inheritsConvenienceInitializers @_hasMissingDesignatedInitializers @available(iOS 15.0, macOS 12.0, tvOS 15.0, *)
 @objc(RCPaywallFooterViewController) @_Concurrency.MainActor @preconcurrency final public class PaywallFooterViewController : RevenueCatUI.PaywallViewController {
+  @available(*, deprecated, message: "Use the initializer with performPurchaseWithContext instead.")
   @_Concurrency.MainActor @preconcurrency public init(offering: RevenueCat.Offering? = nil, performPurchase: @escaping RevenueCatUI.PerformPurchase, performRestore: @escaping RevenueCatUI.PerformRestore, dismissRequestedHandler: ((_ controller: RevenueCatUI.PaywallViewController) -> Swift.Void)? = nil)
+  @_disfavoredOverload @_Concurrency.MainActor @preconcurrency public init(offering: RevenueCat.Offering? = nil, performPurchaseWithContext: @escaping RevenueCatUI.PerformPurchaseWithContext, performRestore: @escaping RevenueCatUI.PerformRestore, dismissRequestedHandler: ((_ controller: RevenueCatUI.PaywallViewController) -> Swift.Void)? = nil)
+  @objc @_Concurrency.MainActor @preconcurrency public init(offering: RevenueCat.Offering? = nil, purchaseHandlerWithContext: any RevenueCatUI.PaywallPurchaseHandlerWithContext, dismissRequestedHandler: ((_ controller: RevenueCatUI.PaywallViewController) -> Swift.Void)? = nil)
+  @available(*, deprecated, message: "Use the initializer with purchaseHandlerWithContext instead.")
   @objc @_Concurrency.MainActor @preconcurrency public init(offering: RevenueCat.Offering? = nil, purchaseHandler: (any RevenueCatUI.PaywallPurchaseHandler)?, dismissRequestedHandler: ((_ controller: RevenueCatUI.PaywallViewController) -> Swift.Void)? = nil)
   @objc @_Concurrency.MainActor @preconcurrency public init(offering: RevenueCat.Offering? = nil, dismissRequestedHandler: ((_ controller: RevenueCatUI.PaywallViewController) -> Swift.Void)? = nil)
   @available(*, deprecated, message: "use init with Offering instead")
@@ -202,8 +331,12 @@ extension RevenueCat.Purchases {
   @objc @_Concurrency.MainActor @preconcurrency public func setCustomVariableNumber(_ value: Swift.Double, forKey key: Swift.String)
   @objc @_Concurrency.MainActor @preconcurrency public func setCustomVariableBool(_ value: Swift.Bool, forKey key: Swift.String)
   @objc @_Concurrency.MainActor @preconcurrency convenience public init(offering: RevenueCat.Offering? = nil, displayCloseButton: Swift.Bool = false, shouldBlockTouchEvents: Swift.Bool = false, dismissRequestedHandler: ((_ controller: RevenueCatUI.PaywallViewController) -> Swift.Void)? = nil)
-  @_Concurrency.MainActor @preconcurrency convenience public init(offering: RevenueCat.Offering? = nil, fonts: any RevenueCatUI.PaywallFontProvider, displayCloseButton: Swift.Bool = false, shouldBlockTouchEvents: Swift.Bool = false, performPurchase: RevenueCatUI.PerformPurchase? = nil, performRestore: RevenueCatUI.PerformRestore? = nil, dismissRequestedHandler: ((_ controller: RevenueCatUI.PaywallViewController) -> Swift.Void)? = nil)
+  @available(*, deprecated, message: "Use the initializer with performPurchaseWithContext instead.")
+  @_Concurrency.MainActor @preconcurrency convenience public init(offering: RevenueCat.Offering? = nil, fonts: any RevenueCatUI.PaywallFontProvider, displayCloseButton: Swift.Bool = false, shouldBlockTouchEvents: Swift.Bool = false, performPurchase: RevenueCatUI.PerformPurchase?, performRestore: RevenueCatUI.PerformRestore? = nil, dismissRequestedHandler: ((_ controller: RevenueCatUI.PaywallViewController) -> Swift.Void)? = nil)
+  @available(*, deprecated, message: "Use the initializer with purchaseHandlerWithContext instead.")
   @objc @_Concurrency.MainActor @preconcurrency convenience public init(offering: RevenueCat.Offering? = nil, displayCloseButton: Swift.Bool = false, shouldBlockTouchEvents: Swift.Bool = false, purchaseHandler: (any RevenueCatUI.PaywallPurchaseHandler)?, dismissRequestedHandler: ((_ controller: RevenueCatUI.PaywallViewController) -> Swift.Void)? = nil)
+  @_disfavoredOverload @_Concurrency.MainActor @preconcurrency convenience public init(offering: RevenueCat.Offering? = nil, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), displayCloseButton: Swift.Bool = false, shouldBlockTouchEvents: Swift.Bool = false, performPurchaseWithContext: RevenueCatUI.PerformPurchaseWithContext? = nil, performRestore: RevenueCatUI.PerformRestore? = nil, dismissRequestedHandler: ((_ controller: RevenueCatUI.PaywallViewController) -> Swift.Void)? = nil)
+  @objc @_Concurrency.MainActor @preconcurrency convenience public init(offering: RevenueCat.Offering? = nil, displayCloseButton: Swift.Bool = false, shouldBlockTouchEvents: Swift.Bool = false, purchaseHandlerWithContext: any RevenueCatUI.PaywallPurchaseHandlerWithContext, dismissRequestedHandler: ((_ controller: RevenueCatUI.PaywallViewController) -> Swift.Void)? = nil)
   @available(*, deprecated, message: "use init with Offering instead")
   @_Concurrency.MainActor @preconcurrency convenience public init(offeringIdentifier: Swift.String, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), displayCloseButton: Swift.Bool = false, shouldBlockTouchEvents: Swift.Bool = false, dismissRequestedHandler: ((_ controller: RevenueCatUI.PaywallViewController) -> Swift.Void)? = nil)
   @_Concurrency.MainActor @preconcurrency @objc required dynamic public init?(coder: Foundation.NSCoder)
@@ -235,6 +368,10 @@ extension RevenueCatUI.PaywallViewController : UIKit.UIAdaptivePresentationContr
   @objc(paywallViewController:didFinishPurchasingWithCustomerInfo:) optional func paywallViewController(_ controller: RevenueCatUI.PaywallViewController, didFinishPurchasingWith customerInfo: RevenueCat.CustomerInfo)
   @objc(paywallViewController:didFinishPurchasingWithCustomerInfo:transaction:) optional func paywallViewController(_ controller: RevenueCatUI.PaywallViewController, didFinishPurchasingWith customerInfo: RevenueCat.CustomerInfo, transaction: RevenueCat.StoreTransaction?)
   @objc(paywallViewControllerDidCancelPurchase:) optional func paywallViewControllerDidCancelPurchase(_ controller: RevenueCatUI.PaywallViewController)
+  @objc(paywallViewControllerDidOpenWebCheckout:) optional func paywallViewControllerDidOpenWebCheckout(_ controller: RevenueCatUI.PaywallViewController)
+  @objc(paywallViewController:didOpenURL:) optional func paywallViewController(_ controller: RevenueCatUI.PaywallViewController, didOpenURL url: Foundation.URL)
+  @objc(paywallViewController:didTrackInteraction:) optional func paywallViewController(_ controller: RevenueCatUI.PaywallViewController, didTrackInteraction event: RevenueCatUI.PaywallInteractionEvent)
+  @objc(paywallViewController:didTrackFlowEvent:) optional func paywallViewController(_ controller: RevenueCatUI.PaywallViewController, didTrackFlowEvent event: RevenueCatUI.FlowEvent)
   @objc(paywallViewController:didFailPurchasingWithError:) optional func paywallViewController(_ controller: RevenueCatUI.PaywallViewController, didFailPurchasingWith error: Foundation.NSError)
   @objc(paywallViewControllerDidStartRestore:) optional func paywallViewControllerDidStartRestore(_ controller: RevenueCatUI.PaywallViewController)
   @objc(paywallViewController:didFinishRestoringWithCustomerInfo:) optional func paywallViewController(_ controller: RevenueCatUI.PaywallViewController, didFinishRestoringWith customerInfo: RevenueCat.CustomerInfo)
@@ -249,6 +386,11 @@ extension RevenueCatUI.PaywallViewController : UIKit.UIAdaptivePresentationContr
 @objc(RCPaywallPurchaseHandler) public protocol PaywallPurchaseHandler {
   @objc func performPurchase(for package: RevenueCat.Package, completion: @escaping (_ userCancelled: Swift.Bool, _ error: (any Swift.Error)?) -> Swift.Void)
   @objc func performRestore(completion: @escaping (_ success: Swift.Bool, _ error: (any Swift.Error)?) -> Swift.Void)
+}
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, *)
+@_Concurrency.MainActor @objc(RCPaywallPurchaseHandlerWithContext) public protocol PaywallPurchaseHandlerWithContext {
+  @objc @_Concurrency.MainActor func performPurchase(with context: RevenueCatUI.PaywallPurchaseContext, completion: @escaping (_ userCancelled: Swift.Bool, _ error: (any Swift.Error)?) -> Swift.Void)
+  @objc @_Concurrency.MainActor func performRestore(completion: @escaping (_ success: Swift.Bool, _ error: (any Swift.Error)?) -> Swift.Void)
 }
 @available(iOS 14.0, macOS 11.0, tvOS 14.0, watchOS 7.0, *)
 extension SwiftUICore.View {
@@ -271,8 +413,11 @@ extension RevenueCatUI.PaywallPresentationMode {
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 public struct MyAppPurchaseLogic {
   public let performPurchase: RevenueCatUI.PerformPurchase
+  public let performPurchaseWithContext: RevenueCatUI.PerformPurchaseWithContext
   public let performRestore: RevenueCatUI.PerformRestore
+  @available(*, deprecated, message: "Use the initializer with performPurchaseWithContext instead.")
   public init(performPurchase: @escaping RevenueCatUI.PerformPurchase, performRestore: @escaping RevenueCatUI.PerformRestore)
+  @_disfavoredOverload public init(performPurchaseWithContext: @escaping RevenueCatUI.PerformPurchaseWithContext, performRestore: @escaping RevenueCatUI.PerformRestore)
 }
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 @available(tvOS, unavailable, message: "RevenueCatUI does not support tvOS yet")
@@ -282,20 +427,26 @@ extension SwiftUICore.View {
   @available(watchOS, deprecated: 1, renamed: "presentPaywallIfNeeded(requiredEntitlementIdentifier:offering:fonts:presentationMode:purchaseStarted:purchaseCompleted:purchaseCancelled:restoreStarted:restoreCompleted:purchaseFailure:restoreFailure:onDismiss:)")
   @available(macOS, deprecated: 1, renamed: "presentPaywallIfNeeded(requiredEntitlementIdentifier:offering:fonts:presentationMode:purchaseStarted:purchaseCompleted:purchaseCancelled:restoreStarted:restoreCompleted:purchaseFailure:restoreFailure:onDismiss:)")
   @available(macCatalyst, deprecated: 1, renamed: "presentPaywallIfNeeded(requiredEntitlementIdentifier:offering:fonts:presentationMode:purchaseStarted:purchaseCompleted:purchaseCancelled:restoreStarted:restoreCompleted:purchaseFailure:restoreFailure:onDismiss:)")
-  @_Concurrency.MainActor @preconcurrency public func presentPaywallIfNeeded(requiredEntitlementIdentifier: Swift.String, offering: RevenueCat.Offering? = nil, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), presentationMode: RevenueCatUI.PaywallPresentationMode = .default, purchaseStarted: @escaping RevenueCatUI.PurchaseStartedHandler, purchaseCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseCancelled: RevenueCatUI.PurchaseCancelledHandler? = nil, restoreCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseFailure: RevenueCatUI.PurchaseFailureHandler? = nil, restoreFailure: RevenueCatUI.PurchaseFailureHandler? = nil, onDismiss: (() -> Swift.Void)? = nil) -> some SwiftUICore.View
+  @_Concurrency.MainActor @preconcurrency public func presentPaywallIfNeeded(requiredEntitlementIdentifier: Swift.String, offering: RevenueCat.Offering? = nil, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), presentationMode: RevenueCatUI.PaywallPresentationMode = .default, purchaseStarted: @escaping RevenueCatUI.PurchaseStartedHandler, purchaseCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseCancelled: RevenueCatUI.PurchaseCancelledHandler? = nil, restoreCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseFailure: RevenueCatUI.PurchaseFailureHandler? = nil, restoreFailure: RevenueCatUI.PurchaseFailureHandler? = nil, webCheckoutOpened: RevenueCatUI.WebCheckoutOpenedHandler? = nil, urlOpened: RevenueCatUI.URLOpenedHandler? = nil, onDismiss: (() -> Swift.Void)? = nil) -> some SwiftUICore.View
   
-  @_Concurrency.MainActor @preconcurrency public func presentPaywallIfNeeded(requiredEntitlementIdentifier: Swift.String, offering: RevenueCat.Offering? = nil, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), presentationMode: RevenueCatUI.PaywallPresentationMode = .default, myAppPurchaseLogic: RevenueCatUI.MyAppPurchaseLogic? = nil, purchaseStarted: RevenueCatUI.PurchaseOfPackageStartedHandler? = nil, purchaseCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseCancelled: RevenueCatUI.PurchaseCancelledHandler? = nil, restoreStarted: RevenueCatUI.RestoreStartedHandler? = nil, restoreCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseFailure: RevenueCatUI.PurchaseFailureHandler? = nil, restoreFailure: RevenueCatUI.PurchaseFailureHandler? = nil, onDismiss: (() -> Swift.Void)? = nil) -> some SwiftUICore.View
+  @_Concurrency.MainActor @preconcurrency public func presentPaywallIfNeeded(requiredEntitlementIdentifier: Swift.String, offering: RevenueCat.Offering? = nil, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), presentationMode: RevenueCatUI.PaywallPresentationMode = .default, myAppPurchaseLogic: RevenueCatUI.MyAppPurchaseLogic? = nil, purchaseStarted: RevenueCatUI.PurchaseOfPackageStartedHandler? = nil, purchaseCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseCancelled: RevenueCatUI.PurchaseCancelledHandler? = nil, restoreStarted: RevenueCatUI.RestoreStartedHandler? = nil, restoreCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseFailure: RevenueCatUI.PurchaseFailureHandler? = nil, restoreFailure: RevenueCatUI.PurchaseFailureHandler? = nil, webCheckoutOpened: RevenueCatUI.WebCheckoutOpenedHandler? = nil, urlOpened: RevenueCatUI.URLOpenedHandler? = nil, onInteraction: RevenueCatUI.PaywallInteractionHandler? = nil, onDismiss: (() -> Swift.Void)? = nil) -> some SwiftUICore.View
+  
+  @_Concurrency.MainActor @preconcurrency public func presentPaywallIfNeeded(requiredEntitlementIdentifier: Swift.String, offering: RevenueCat.Offering? = nil, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), presentationMode: RevenueCatUI.PaywallPresentationMode = .default, myAppPurchaseLogic: RevenueCatUI.MyAppPurchaseLogic? = nil, purchaseStarted: RevenueCatUI.PurchaseOfPackageStartedHandler? = nil, purchaseCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseCancelled: RevenueCatUI.PurchaseCancelledHandler? = nil, restoreStarted: RevenueCatUI.RestoreStartedHandler? = nil, restoreCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseFailure: RevenueCatUI.PurchaseFailureHandler? = nil, restoreFailure: RevenueCatUI.PurchaseFailureHandler? = nil, webCheckoutOpened: RevenueCatUI.WebCheckoutOpenedHandler? = nil, urlOpened: RevenueCatUI.URLOpenedHandler? = nil, onInteraction: RevenueCatUI.PaywallInteractionHandler? = nil, onFlowEvent: RevenueCatUI.FlowEventHandler?, onDismiss: (() -> Swift.Void)? = nil) -> some SwiftUICore.View
   
   @available(iOS, deprecated: 1, renamed: "presentPaywallIfNeeded(offering:fonts:presentationMode:shouldDisplay:purchaseStarted:purchaseCompleted:purchaseCancelled:restoreStarted:restoreCompleted:purchaseFailure:restoreFailure:onDismiss:)")
   @available(tvOS, deprecated: 1, renamed: "presentPaywallIfNeeded(offering:fonts:presentationMode:shouldDisplay:purchaseStarted:purchaseCompleted:purchaseCancelled:restoreStarted:restoreCompleted:purchaseFailure:restoreFailure:onDismiss:)")
   @available(watchOS, deprecated: 1, renamed: "presentPaywallIfNeeded(offering:fonts:presentationMode:shouldDisplay:purchaseStarted:purchaseCompleted:purchaseCancelled:restoreStarted:restoreCompleted:purchaseFailure:restoreFailure:onDismiss:)")
   @available(macOS, deprecated: 1, renamed: "presentPaywallIfNeeded(offering:fonts:presentationMode:shouldDisplay:purchaseStarted:purchaseCompleted:purchaseCancelled:restoreStarted:restoreCompleted:purchaseFailure:restoreFailure:onDismiss:)")
   @available(macCatalyst, deprecated: 1, renamed: "presentPaywallIfNeeded(offering:fonts:presentationMode:shouldDisplay:purchaseStarted:purchaseCompleted:purchaseCancelled:restoreStarted:restoreCompleted:purchaseFailure:restoreFailure:onDismiss:)")
-  @_Concurrency.MainActor @preconcurrency public func presentPaywallIfNeeded(offering: RevenueCat.Offering? = nil, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), presentationMode: RevenueCatUI.PaywallPresentationMode = .default, myAppPurchaseLogic: RevenueCatUI.MyAppPurchaseLogic? = nil, shouldDisplay: @escaping @Sendable (RevenueCat.CustomerInfo) -> Swift.Bool, purchaseStarted: @escaping RevenueCatUI.PurchaseStartedHandler, purchaseCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseCancelled: RevenueCatUI.PurchaseCancelledHandler? = nil, restoreCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseFailure: RevenueCatUI.PurchaseFailureHandler? = nil, restoreFailure: RevenueCatUI.PurchaseFailureHandler? = nil, onDismiss: (() -> Swift.Void)? = nil) -> some SwiftUICore.View
+  @_Concurrency.MainActor @preconcurrency public func presentPaywallIfNeeded(offering: RevenueCat.Offering? = nil, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), presentationMode: RevenueCatUI.PaywallPresentationMode = .default, myAppPurchaseLogic: RevenueCatUI.MyAppPurchaseLogic? = nil, shouldDisplay: @escaping @Sendable (RevenueCat.CustomerInfo) -> Swift.Bool, purchaseStarted: @escaping RevenueCatUI.PurchaseStartedHandler, purchaseCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseCancelled: RevenueCatUI.PurchaseCancelledHandler? = nil, restoreCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseFailure: RevenueCatUI.PurchaseFailureHandler? = nil, restoreFailure: RevenueCatUI.PurchaseFailureHandler? = nil, webCheckoutOpened: RevenueCatUI.WebCheckoutOpenedHandler? = nil, urlOpened: RevenueCatUI.URLOpenedHandler? = nil, onDismiss: (() -> Swift.Void)? = nil) -> some SwiftUICore.View
   
-  @_Concurrency.MainActor @preconcurrency public func presentPaywallIfNeeded(offering: RevenueCat.Offering? = nil, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), presentationMode: RevenueCatUI.PaywallPresentationMode = .default, myAppPurchaseLogic: RevenueCatUI.MyAppPurchaseLogic? = nil, shouldDisplay: @escaping @Sendable (RevenueCat.CustomerInfo) -> Swift.Bool, purchaseStarted: RevenueCatUI.PurchaseOfPackageStartedHandler? = nil, purchaseCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseCancelled: RevenueCatUI.PurchaseCancelledHandler? = nil, restoreStarted: RevenueCatUI.RestoreStartedHandler? = nil, restoreCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseFailure: RevenueCatUI.PurchaseFailureHandler? = nil, restoreFailure: RevenueCatUI.PurchaseFailureHandler? = nil, onDismiss: (() -> Swift.Void)? = nil) -> some SwiftUICore.View
+  @_Concurrency.MainActor @preconcurrency public func presentPaywallIfNeeded(offering: RevenueCat.Offering? = nil, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), presentationMode: RevenueCatUI.PaywallPresentationMode = .default, myAppPurchaseLogic: RevenueCatUI.MyAppPurchaseLogic? = nil, shouldDisplay: @escaping @Sendable (RevenueCat.CustomerInfo) -> Swift.Bool, purchaseStarted: RevenueCatUI.PurchaseOfPackageStartedHandler? = nil, purchaseCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseCancelled: RevenueCatUI.PurchaseCancelledHandler? = nil, restoreStarted: RevenueCatUI.RestoreStartedHandler? = nil, restoreCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseFailure: RevenueCatUI.PurchaseFailureHandler? = nil, restoreFailure: RevenueCatUI.PurchaseFailureHandler? = nil, webCheckoutOpened: RevenueCatUI.WebCheckoutOpenedHandler? = nil, urlOpened: RevenueCatUI.URLOpenedHandler? = nil, onInteraction: RevenueCatUI.PaywallInteractionHandler? = nil, onDismiss: (() -> Swift.Void)? = nil) -> some SwiftUICore.View
   
-  @_Concurrency.MainActor @preconcurrency public func presentPaywall(offering: SwiftUICore.Binding<RevenueCat.Offering?>, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), presentationMode: RevenueCatUI.PaywallPresentationMode = .default, myAppPurchaseLogic: RevenueCatUI.MyAppPurchaseLogic? = nil, purchaseStarted: RevenueCatUI.PurchaseOfPackageStartedHandler? = nil, purchaseCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseCancelled: RevenueCatUI.PurchaseCancelledHandler? = nil, restoreStarted: RevenueCatUI.RestoreStartedHandler? = nil, restoreCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseFailure: RevenueCatUI.PurchaseFailureHandler? = nil, restoreFailure: RevenueCatUI.PurchaseFailureHandler? = nil, onDismiss: (() -> Swift.Void)? = nil) -> some SwiftUICore.View
+  @_Concurrency.MainActor @preconcurrency public func presentPaywallIfNeeded(offering: RevenueCat.Offering? = nil, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), presentationMode: RevenueCatUI.PaywallPresentationMode = .default, myAppPurchaseLogic: RevenueCatUI.MyAppPurchaseLogic? = nil, shouldDisplay: @escaping @Sendable (RevenueCat.CustomerInfo) -> Swift.Bool, purchaseStarted: RevenueCatUI.PurchaseOfPackageStartedHandler? = nil, purchaseCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseCancelled: RevenueCatUI.PurchaseCancelledHandler? = nil, restoreStarted: RevenueCatUI.RestoreStartedHandler? = nil, restoreCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseFailure: RevenueCatUI.PurchaseFailureHandler? = nil, restoreFailure: RevenueCatUI.PurchaseFailureHandler? = nil, webCheckoutOpened: RevenueCatUI.WebCheckoutOpenedHandler? = nil, urlOpened: RevenueCatUI.URLOpenedHandler? = nil, onInteraction: RevenueCatUI.PaywallInteractionHandler? = nil, onFlowEvent: RevenueCatUI.FlowEventHandler?, onDismiss: (() -> Swift.Void)? = nil) -> some SwiftUICore.View
+  
+  @_Concurrency.MainActor @preconcurrency public func presentPaywall(offering: SwiftUICore.Binding<RevenueCat.Offering?>, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), presentationMode: RevenueCatUI.PaywallPresentationMode = .default, myAppPurchaseLogic: RevenueCatUI.MyAppPurchaseLogic? = nil, purchaseStarted: RevenueCatUI.PurchaseOfPackageStartedHandler? = nil, purchaseCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseCancelled: RevenueCatUI.PurchaseCancelledHandler? = nil, restoreStarted: RevenueCatUI.RestoreStartedHandler? = nil, restoreCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseFailure: RevenueCatUI.PurchaseFailureHandler? = nil, restoreFailure: RevenueCatUI.PurchaseFailureHandler? = nil, webCheckoutOpened: RevenueCatUI.WebCheckoutOpenedHandler? = nil, urlOpened: RevenueCatUI.URLOpenedHandler? = nil, onInteraction: RevenueCatUI.PaywallInteractionHandler? = nil, onDismiss: (() -> Swift.Void)? = nil) -> some SwiftUICore.View
+  
+  @_Concurrency.MainActor @preconcurrency public func presentPaywall(offering: SwiftUICore.Binding<RevenueCat.Offering?>, fonts: any RevenueCatUI.PaywallFontProvider = DefaultPaywallFontProvider(), presentationMode: RevenueCatUI.PaywallPresentationMode = .default, myAppPurchaseLogic: RevenueCatUI.MyAppPurchaseLogic? = nil, purchaseStarted: RevenueCatUI.PurchaseOfPackageStartedHandler? = nil, purchaseCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseCancelled: RevenueCatUI.PurchaseCancelledHandler? = nil, restoreStarted: RevenueCatUI.RestoreStartedHandler? = nil, restoreCompleted: RevenueCatUI.PurchaseOrRestoreCompletedHandler? = nil, purchaseFailure: RevenueCatUI.PurchaseFailureHandler? = nil, restoreFailure: RevenueCatUI.PurchaseFailureHandler? = nil, webCheckoutOpened: RevenueCatUI.WebCheckoutOpenedHandler? = nil, urlOpened: RevenueCatUI.URLOpenedHandler? = nil, onInteraction: RevenueCatUI.PaywallInteractionHandler? = nil, onFlowEvent: RevenueCatUI.FlowEventHandler?, onDismiss: (() -> Swift.Void)? = nil) -> some SwiftUICore.View
   
 }
 public typealias PaywallTierChangeHandler = @_Concurrency.MainActor @Sendable (_ tier: RevenueCat.PaywallData.Tier, _ localizedName: Swift.String) -> Swift.Void
@@ -351,8 +502,18 @@ public typealias PurchaseCompletedHandler = @_Concurrency.MainActor @Sendable (_
 public typealias PurchaseStartedHandler = @_Concurrency.MainActor @Sendable () -> Swift.Void
 public typealias PurchaseOfPackageStartedHandler = @_Concurrency.MainActor @Sendable (_ package: RevenueCat.Package) -> Swift.Void
 public typealias PurchaseCancelledHandler = @_Concurrency.MainActor @Sendable () -> Swift.Void
+public typealias WebCheckoutOpenedHandler = @_Concurrency.MainActor @Sendable () -> Swift.Void
+public typealias URLOpenedHandler = @_Concurrency.MainActor @Sendable (_ url: Foundation.URL) -> Swift.Void
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 public typealias PerformPurchase = @_Concurrency.MainActor @Sendable (_ packageToPurchase: RevenueCat.Package) async -> (userCancelled: Swift.Bool, error: (any Swift.Error)?)
+@_hasMissingDesignatedInitializers @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+@objc(RCPaywallPurchaseContext) final public class PaywallPurchaseContext : ObjectiveC.NSObject, Swift.Sendable {
+  @objc final public let package: RevenueCat.Package
+  @objc final public let promotionalOffer: RevenueCat.PromotionalOffer?
+  @objc deinit
+}
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+public typealias PerformPurchaseWithContext = @_Concurrency.MainActor @Sendable (_ context: RevenueCatUI.PaywallPurchaseContext) async -> (userCancelled: Swift.Bool, error: (any Swift.Error)?)
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 public typealias PerformRestore = @_Concurrency.MainActor @Sendable () async -> (success: Swift.Bool, error: (any Swift.Error)?)
 public typealias PurchaseFailureHandler = @_Concurrency.MainActor @Sendable (Foundation.NSError) -> Swift.Void
@@ -386,6 +547,10 @@ extension SwiftUICore.View {
   
   @_Concurrency.MainActor @preconcurrency public func onPurchaseCancelled(_ handler: @escaping RevenueCatUI.PurchaseCancelledHandler) -> some SwiftUICore.View
   
+  @_Concurrency.MainActor @preconcurrency public func onWebCheckoutOpened(_ handler: @escaping RevenueCatUI.WebCheckoutOpenedHandler) -> some SwiftUICore.View
+  
+  @_Concurrency.MainActor @preconcurrency public func onURLOpened(_ handler: @escaping RevenueCatUI.URLOpenedHandler) -> some SwiftUICore.View
+  
   @_Concurrency.MainActor @preconcurrency public func onRestoreStarted(_ handler: @escaping RevenueCatUI.RestoreStartedHandler) -> some SwiftUICore.View
   
   @_Concurrency.MainActor @preconcurrency public func onRestoreCompleted(_ handler: @escaping RevenueCatUI.PurchaseOrRestoreCompletedHandler) -> some SwiftUICore.View
@@ -401,6 +566,10 @@ extension SwiftUICore.View {
   @_Concurrency.MainActor @preconcurrency public func onOfferCodeRedemptionInitiated(_ action: @escaping @Sendable (RevenueCatUI.ResumeAction) -> Swift.Void) -> some SwiftUICore.View
   
   @_Concurrency.MainActor @preconcurrency public func onRequestedDismissal(_ action: @escaping () -> Swift.Void) -> some SwiftUICore.View
+  
+  @_Concurrency.MainActor @preconcurrency public func onPaywallInteraction(_ handler: @escaping RevenueCatUI.PaywallInteractionHandler) -> some SwiftUICore.View
+  
+  @_Concurrency.MainActor @preconcurrency public func onFlowEvent(_ handler: @escaping RevenueCatUI.FlowEventHandler) -> some SwiftUICore.View
   
 }
 @available(iOS 15.0, macOS 12.0, watchOS 8.0, *)

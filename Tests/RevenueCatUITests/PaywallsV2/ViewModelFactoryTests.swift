@@ -403,7 +403,7 @@ class ViewModelFactoryTests: TestCase {
     }
 
     @MainActor
-    func testHeaderHeroUsesHeaderSafeAreaIgnoreInfoWithoutAffectingRootHeroInfo() throws {
+    func testHeaderHeroIgnoresSafeAreaAndKeepsBodyTextBelowHeader() throws {
         let headerStack = PaywallComponent.StackComponent(
             components: [
                 .image(
@@ -423,7 +423,7 @@ class ViewModelFactoryTests: TestCase {
             dimension: .zlayer(.top)
         )
         let componentsConfig = PaywallComponentsData.PaywallComponentsConfig(
-            stack: .init(components: []),
+            stack: .init(components: [.text(.init(text: "badge_text_lid", color: Self.black))]),
             header: .init(stack: headerStack),
             stickyFooter: nil,
             background: .color(.init(light: .hex("#FFFFFF")))
@@ -433,14 +433,14 @@ class ViewModelFactoryTests: TestCase {
         let root = try factory.toRootViewModel(
             componentsConfig: componentsConfig,
             offering: Self.mockOffering,
-            localizationProvider: .init(locale: .current, localizedStrings: [:]),
+            localizationProvider: .init(locale: .current, localizedStrings: ["badge_text_lid": .string("Text")]),
             uiConfigProvider: try Self.createUIConfigProvider(),
             colorScheme: .light
         )
 
         expect(root.firstItemIsFullWidthMedia).to(beFalse())
         expect(root.headerViewModel?.firstItemIgnoresSafeArea).to(beTrue())
-        expect(root.shouldOverlayHeader).to(beTrue())
+        expect(root.shouldOverlayHeader).to(beFalse())
     }
 
     @MainActor
@@ -658,6 +658,349 @@ class ViewModelFactoryTests: TestCase {
         expect(root.shouldOverlayHeader).to(beFalse())
     }
 
+    // MARK: - Web View Hero Tests
+
+    @MainActor
+    func testRootWebViewOverlaysHeader() throws {
+        let componentsConfig = PaywallComponentsData.PaywallComponentsConfig(
+            stack: .init(components: [
+                .webView(Self.webViewComponent(width: .fill))
+            ]),
+            header: .init(stack: .init(components: [
+                .text(.init(text: "badge_text_lid", color: Self.black))
+            ])),
+            stickyFooter: nil,
+            background: .color(.init(light: .hex("#FFFFFF")))
+        )
+
+        var factory = ViewModelFactory()
+        let root = try factory.toRootViewModel(
+            componentsConfig: componentsConfig,
+            offering: Self.mockOffering,
+            localizationProvider: .init(locale: .current, localizedStrings: [
+                "badge_text_lid": .string("Text")
+            ]),
+            uiConfigProvider: try Self.createUIConfigProvider(),
+            colorScheme: .light
+        )
+
+        expect(root.firstItemIsFullWidthMedia).to(beTrue())
+
+        // Like a video hero, a web view hero overlays the header but does not remove the
+        // header's own top safe-area inset.
+        expect(root.headerViewModel?.firstItemIgnoresSafeArea).to(beFalse())
+        expect(root.shouldOverlayHeader).to(beTrue())
+    }
+
+    @MainActor
+    func testRootWebViewNotFullWidthDoesNotDetectHero() throws {
+        let componentsConfig = PaywallComponentsData.PaywallComponentsConfig(
+            stack: .init(components: [
+                .webView(Self.webViewComponent(width: .fixed(100)))
+            ]),
+            header: .init(stack: .init(components: [
+                .text(.init(text: "badge_text_lid", color: Self.black))
+            ])),
+            stickyFooter: nil,
+            background: .color(.init(light: .hex("#FFFFFF")))
+        )
+
+        var factory = ViewModelFactory()
+        let root = try factory.toRootViewModel(
+            componentsConfig: componentsConfig,
+            offering: Self.mockOffering,
+            localizationProvider: .init(locale: .current, localizedStrings: [
+                "badge_text_lid": .string("Text")
+            ]),
+            uiConfigProvider: try Self.createUIConfigProvider(),
+            colorScheme: .light
+        )
+
+        expect(root.firstItemIsFullWidthMedia).to(beFalse())
+        expect(root.shouldOverlayHeader).to(beFalse())
+    }
+
+    @MainActor
+    func testRootWebViewNestedInStackDetectsHero() throws {
+        let componentsConfig = PaywallComponentsData.PaywallComponentsConfig(
+            stack: .init(components: [
+                .stack(.init(
+                    components: [
+                        .webView(Self.webViewComponent(width: .fill))
+                    ],
+                    dimension: .vertical(.leading, .start)
+                ))
+            ]),
+            stickyFooter: nil,
+            background: .color(.init(light: .hex("#FFFFFF")))
+        )
+
+        var factory = ViewModelFactory()
+        let root = try factory.toRootViewModel(
+            componentsConfig: componentsConfig,
+            offering: Self.mockOffering,
+            localizationProvider: .init(locale: .current, localizedStrings: [:]),
+            uiConfigProvider: try Self.createUIConfigProvider(),
+            colorScheme: .light
+        )
+
+        // Detection drills through nested stacks to reach the first full-width web view.
+        expect(root.firstItemIsFullWidthMedia).to(beTrue())
+    }
+
+    @MainActor
+    func testHeaderWebViewDoesNotIgnoreSafeAreaOrOverlay() throws {
+        let headerStack = PaywallComponent.StackComponent(
+            components: [
+                .webView(Self.webViewComponent(width: .fill)),
+                .text(.init(text: "badge_text_lid", color: Self.black))
+            ],
+            dimension: .zlayer(.top)
+        )
+        let componentsConfig = PaywallComponentsData.PaywallComponentsConfig(
+            stack: .init(components: []),
+            header: .init(stack: headerStack),
+            stickyFooter: nil,
+            background: .color(.init(light: .hex("#FFFFFF")))
+        )
+
+        var factory = ViewModelFactory()
+        let root = try factory.toRootViewModel(
+            componentsConfig: componentsConfig,
+            offering: Self.mockOffering,
+            localizationProvider: .init(locale: .current, localizedStrings: [
+                "badge_text_lid": .string("Text")
+            ]),
+            uiConfigProvider: try Self.createUIConfigProvider(),
+            colorScheme: .light
+        )
+
+        // A web view in the header behaves like a video: it does not remove the header inset.
+        expect(root.headerViewModel?.firstItemIgnoresSafeArea).to(beFalse())
+        expect(root.shouldOverlayHeader).to(beFalse())
+    }
+
+    @MainActor
+    func testFallbackHeaderIsSkippedWhenDetectingFirstFullWidthWebView() throws {
+        let rootStack = PaywallComponent.StackComponent(
+            components: [
+                .fallbackHeader,
+                .webView(Self.webViewComponent(width: .fill))
+            ],
+            dimension: .vertical(.leading, .start),
+            size: .init(width: .fill, height: .fit(nil))
+        )
+
+        let componentsConfig = PaywallComponentsData.PaywallComponentsConfig(
+            stack: rootStack,
+            stickyFooter: nil,
+            background: .color(.init(light: .hex("#FFFFFF")))
+        )
+
+        var factory = ViewModelFactory()
+        let root = try factory.toRootViewModel(
+            componentsConfig: componentsConfig,
+            offering: Self.mockOffering,
+            localizationProvider: .init(locale: .current, localizedStrings: [:]),
+            uiConfigProvider: try Self.createUIConfigProvider(),
+            colorScheme: .light
+        )
+
+        // fallbackHeader should be skipped; the full-width web view should be detected.
+        expect(root.firstItemIsFullWidthMedia).to(beTrue())
+    }
+
+    // MARK: - Hero overlays
+
+    @MainActor
+    func testZLayerLeadingToFullWidthWebViewHeroPushesOverlays() throws {
+        let zStack = PaywallComponent.StackComponent(
+            components: [
+                .webView(Self.webViewComponent(width: .fill)),
+                .text(.init(text: "text_lid", color: Self.black))
+            ],
+            dimension: .zlayer(.top)
+        )
+
+        let root = try Self.makeRootViewModel(stack: zStack)
+
+        expect(root.bodyHeroMediaIdentifier).toNot(beNil())
+        expect(root.stackViewModel.firstChildLeadsToHero(root.bodyHeroMediaIdentifier)).to(beTrue())
+    }
+
+    @MainActor
+    func testZLayerWithNonFullWidthWebViewHasNoHero() throws {
+        let zStack = PaywallComponent.StackComponent(
+            components: [
+                .webView(Self.webViewComponent(width: .fixed(100))),
+                .text(.init(text: "text_lid", color: Self.black))
+            ],
+            dimension: .zlayer(.top)
+        )
+
+        let root = try Self.makeRootViewModel(stack: zStack)
+
+        expect(root.bodyHeroMediaIdentifier).to(beNil())
+        expect(root.stackViewModel.firstChildLeadsToHero(root.bodyHeroMediaIdentifier)).to(beFalse())
+    }
+
+    @MainActor
+    func testZLayerPushesOverlaysWhenHeroIsWrappedInNestedStack() throws {
+        let zStack = PaywallComponent.StackComponent(
+            components: [
+                .stack(.init(components: [.image(Self.fullWidthImageComponent())])),
+                .text(.init(text: "text_lid", color: Self.black))
+            ],
+            dimension: .zlayer(.top)
+        )
+        let rootStack = PaywallComponent.StackComponent(components: [.stack(zStack)])
+
+        let root = try Self.makeRootViewModel(stack: rootStack)
+        let hero = root.bodyHeroMediaIdentifier
+
+        expect(hero).toNot(beNil())
+        let zStackViewModel = try XCTUnwrap(Self.stackViewModel(root.stackViewModel.viewModels.first))
+        expect(zStackViewModel.firstChildLeadsToHero(hero)).to(beTrue())
+        let wrapperViewModel = try XCTUnwrap(Self.stackViewModel(zStackViewModel.viewModels.first))
+        expect(wrapperViewModel.firstChildLeadsToHero(hero)).to(beTrue())
+        expect(zStackViewModel.viewModels.first?.firstNativeMediaIdentifier).to(equal(hero))
+    }
+
+    @MainActor
+    func testEveryZLayerLeadingToHeroPushesOverlays() throws {
+        let innerZStack = PaywallComponent.StackComponent(
+            components: [
+                .image(Self.fullWidthImageComponent()),
+                .text(.init(text: "text_lid", color: Self.black))
+            ],
+            dimension: .zlayer(.bottom)
+        )
+        let outerZStack = PaywallComponent.StackComponent(
+            components: [
+                .stack(innerZStack),
+                .stack(.init(components: [.text(.init(text: "text_lid", color: Self.black))]))
+            ],
+            dimension: .zlayer(.top)
+        )
+
+        let root = try Self.makeRootViewModel(stack: outerZStack)
+        let hero = root.bodyHeroMediaIdentifier
+
+        expect(root.stackViewModel.firstChildLeadsToHero(hero)).to(beTrue())
+        let innerViewModel = try XCTUnwrap(Self.stackViewModel(root.stackViewModel.viewModels.first))
+        expect(innerViewModel.firstChildLeadsToHero(hero)).to(beTrue())
+    }
+
+    @MainActor
+    func testZLayerOffHeroPathDoesNotPushOverlays() throws {
+        let zStack = PaywallComponent.StackComponent(
+            components: [
+                .image(Self.fullWidthImageComponent()),
+                .text(.init(text: "text_lid", color: Self.black))
+            ],
+            dimension: .zlayer(.top)
+        )
+        let rootStack = PaywallComponent.StackComponent(components: [
+            .text(.init(text: "text_lid", color: Self.black)),
+            .stack(zStack)
+        ])
+
+        let root = try Self.makeRootViewModel(stack: rootStack)
+
+        expect(root.firstItemIsFullWidthMedia).to(beFalse())
+        expect(root.bodyHeroMediaIdentifier).to(beNil())
+        let zStackViewModel = try XCTUnwrap(Self.stackViewModel(root.stackViewModel.viewModels.last))
+        expect(zStackViewModel.firstChildLeadsToHero(root.bodyHeroMediaIdentifier)).to(beFalse())
+    }
+
+    @MainActor
+    func testOnlyTheHeroZLayerPushesWhenAnotherMediaZLayerFollows() throws {
+        func mediaZStack() -> PaywallComponent.StackComponent {
+            .init(
+                components: [
+                    .image(Self.fullWidthImageComponent()),
+                    .text(.init(text: "text_lid", color: Self.black))
+                ],
+                dimension: .zlayer(.top)
+            )
+        }
+        let rootStack = PaywallComponent.StackComponent(components: [
+            .stack(mediaZStack()),
+            .stack(mediaZStack())
+        ])
+
+        let root = try Self.makeRootViewModel(stack: rootStack)
+        let hero = root.bodyHeroMediaIdentifier
+
+        let first = try XCTUnwrap(Self.stackViewModel(root.stackViewModel.viewModels.first))
+        let second = try XCTUnwrap(Self.stackViewModel(root.stackViewModel.viewModels.last))
+        expect(first.firstChildLeadsToHero(hero)).to(beTrue())
+        expect(second.firstChildLeadsToHero(hero)).to(beFalse())
+    }
+
+    @MainActor
+    func testStickyFooterMediaZLayerDoesNotLeadToTheBodyHero() throws {
+        let footerZStack = PaywallComponent.StackComponent(
+            components: [
+                .image(Self.fullWidthImageComponent()),
+                .text(.init(text: "text_lid", color: Self.black))
+            ],
+            dimension: .zlayer(.top)
+        )
+        let body = PaywallComponent.StackComponent(components: [.image(Self.fullWidthImageComponent())])
+
+        let root = try Self.makeRootViewModel(stack: body, stickyFooter: footerZStack)
+
+        let footer = try XCTUnwrap(root.stickyFooterViewModel?.stackViewModel)
+        expect(root.bodyHeroMediaIdentifier).toNot(beNil())
+        expect(footer.firstChildLeadsToHero(root.bodyHeroMediaIdentifier)).to(beFalse())
+    }
+
+    @MainActor
+    func testFallbackHeaderBeforeHeroDoesNotHideTheHero() throws {
+        let zStack = PaywallComponent.StackComponent(
+            components: [
+                .fallbackHeader,
+                .image(Self.fullWidthImageComponent()),
+                .text(.init(text: "text_lid", color: Self.black))
+            ],
+            dimension: .zlayer(.top)
+        )
+
+        let root = try Self.makeRootViewModel(stack: .init(components: [.stack(zStack)]))
+
+        let zStackViewModel = try XCTUnwrap(Self.stackViewModel(root.stackViewModel.viewModels.first))
+        expect(root.firstItemIsFullWidthMedia).to(beTrue())
+        expect(zStackViewModel.firstChildLeadsToHero(root.bodyHeroMediaIdentifier)).to(beTrue())
+    }
+
+    @MainActor
+    func testHeaderImageHeroIsPushedOnlyForImages() throws {
+        func headerZStack(_ media: PaywallComponent) -> PaywallComponent.StackComponent {
+            .init(
+                components: [media, .text(.init(text: "text_lid", color: Self.black))],
+                dimension: .zlayer(.top)
+            )
+        }
+        let body = PaywallComponent.StackComponent(components: [
+            .text(.init(text: "text_lid", color: Self.black))
+        ])
+
+        let image = try Self.makeRootViewModel(
+            stack: body, header: headerZStack(.image(Self.fullWidthImageComponent()))
+        )
+        let imageHeader = try XCTUnwrap(image.headerViewModel)
+        expect(imageHeader.heroMediaIdentifier).toNot(beNil())
+        expect(imageHeader.stackViewModel.firstChildLeadsToHero(imageHeader.heroMediaIdentifier)).to(beTrue())
+
+        let webView = try Self.makeRootViewModel(
+            stack: body, header: headerZStack(.webView(Self.webViewComponent(width: .fill)))
+        )
+        let webViewHeader = try XCTUnwrap(webView.headerViewModel)
+        expect(webViewHeader.heroMediaIdentifier).to(beNil())
+        expect(webViewHeader.stackViewModel.firstChildLeadsToHero(webViewHeader.heroMediaIdentifier)).to(beFalse())
+    }
+
     // MARK: - Layout Tests
 
     @MainActor
@@ -830,6 +1173,58 @@ class ViewModelFactoryTests: TestCase {
 
     // swiftlint:disable:next force_unwrapping
     private static let sampleURL = URL(string: "https://revenuecat.com/image.heic")!
+
+    private static func webViewComponent(
+        width: PaywallComponent.SizeConstraint
+    ) -> PaywallComponent.WebViewComponent {
+        .init(
+            id: "web_view_id",
+            protocolVersion: PaywallComponent.WebViewComponent.supportedProtocolVersion,
+            url: "https://revenuecat.com",
+            size: .init(width: width, height: .fit(nil))
+        )
+    }
+
+    private static func fullWidthImageComponent() -> PaywallComponent.ImageComponent {
+        .init(
+            source: .init(light: .init(
+                width: 1,
+                height: 1,
+                original: Self.sampleURL,
+                heic: Self.sampleURL,
+                heicLowRes: Self.sampleURL
+            )),
+            size: .init(width: .fill, height: .fit(nil))
+        )
+    }
+
+    @MainActor
+    private static func makeRootViewModel(
+        stack: PaywallComponent.StackComponent,
+        header: PaywallComponent.StackComponent? = nil,
+        stickyFooter: PaywallComponent.StackComponent? = nil
+    ) throws -> RootViewModel {
+        var factory = ViewModelFactory()
+        return try factory.toRootViewModel(
+            componentsConfig: .init(
+                stack: stack,
+                header: header.map { .init(stack: $0) },
+                stickyFooter: stickyFooter.map { .init(stack: $0) },
+                background: .color(.init(light: .hex("#FFFFFF")))
+            ),
+            offering: Self.mockOffering,
+            localizationProvider: .init(locale: .current, localizedStrings: [
+                "text_lid": .string("Hello")
+            ]),
+            uiConfigProvider: try Self.createUIConfigProvider(),
+            colorScheme: .light
+        )
+    }
+
+    private static func stackViewModel(_ viewModel: PaywallComponentViewModel?) -> StackComponentViewModel? {
+        guard case let .stack(stackViewModel) = viewModel else { return nil }
+        return stackViewModel
+    }
 
     private static func createUIConfigProvider() throws -> UIConfigProvider {
         let json = """

@@ -45,15 +45,17 @@ class EventsManagerTests: TestCase {
         )
     }
 
-    func createManagerWithAdEvents() {
-        let adEventStore = MockAdEventStore()
+    func createManagerWithAdEvents(
+        adEventStore: AdEventStoreType? = nil,
+        onClear: @escaping @Sendable () -> Void = {}
+    ) {
         self.manager = .init(
             internalAPI: self.api,
             userProvider: self.userProvider,
             store: self.store,
             systemInfo: MockSystemInfo(finishTransactions: true),
             appSessionID: self.appSessionID,
-            adEventStore: adEventStore
+            adEventStore: adEventStore ?? MockAdEventStore(onClear: onClear)
         )
     }
 
@@ -81,6 +83,25 @@ class EventsManagerTests: TestCase {
         expect(events) == [
             try createStoredFeatureEvent(from: event1),
             try createStoredFeatureEvent(from: event2)
+        ]
+    }
+
+    func testTrackCheckpointEvent() async throws {
+        let event = CheckpointEvent.hit(
+            .init(identifier: "onboarding_complete",
+                  date: Date(timeIntervalSince1970: 1_699_270_688.995),
+                  result: .noMatch)
+        )
+
+        await self.manager.track(featureEvent: event)
+
+        let events = await self.store.storedEvents
+        expect(events) == [
+            try XCTUnwrap(.init(event: event,
+                                userID: Self.userID,
+                                feature: .checkpoints,
+                                appSessionID: self.appSessionID,
+                                eventDiscriminator: nil))
         ]
     }
 
@@ -115,11 +136,37 @@ class EventsManagerTests: TestCase {
         expect(map["id"] as? String) == creationData.id.uuidString
         expect(map["timestamp"] as? UInt64) == creationData.date.millisecondsSince1970
         expect(map["offering_id"] as? String) == data.offeringIdentifier
+        expect(map["paywall_id"] as? String) == data.paywallIdentifier
         expect(map["paywall_revision"] as? Int) == data.paywallRevision
         expect(map["session_id"] as? String) == data.sessionIdentifier.uuidString
         expect(map["display_mode"] as? String) == data.displayMode.identifier
         expect(map["locale"] as? String) == data.localeIdentifier
         expect(map["dark_mode"] as? Bool) == data.darkMode
+    }
+
+    func testCheckpointHitToMap() {
+        let event = CheckpointEvent.hit(
+            .init(identifier: "onboarding_complete",
+                  date: Date(timeIntervalSince1970: 1_699_270_688.995),
+                  result: .presentUI,
+                  workflowID: "wf_123",
+                  checkpointRuleID: "rule_123",
+                  traceID: "trace_123")
+        )
+
+        let map = event.toMap()
+
+        expect(map["discriminator"] as? String) == "checkpoint"
+        expect(map["type"] as? String) == "checkpoint_hit"
+        expect(map["id"] as? String) == event.data.id.uuidString
+        expect(map["timestamp"] as? UInt64) == event.data.date.millisecondsSince1970
+        expect(map["identifier"] as? String) == "onboarding_complete"
+        expect(map["checkpoint_type"] as? String) == "custom"
+        expect(map["result"] as? String) == "present_ui"
+        expect(map["workflow_id"] as? String) == "wf_123"
+        expect(map["checkpoint_rule_id"] as? String) == "rule_123"
+        expect(map["trace_id"] as? String) == "trace_123"
+        expect(map["offering_id"]).to(beNil())
     }
 
     func testPaywallCloseToMap() {
@@ -523,7 +570,7 @@ class EventsManagerTests: TestCase {
         let map = (event as FeatureEvent).toMap()
 
         expect(map["discriminator"] as? String) == "workflows"
-        expect(map["type"] as? String) == "workflows_step_started"
+        expect(map["type"] as? String) == "workflow_step_started"
         expect(map["id"] as? String) == creationData.id.uuidString
         expect(map["timestamp"] as? UInt64) == creationData.date.millisecondsSince1970
         expect(map["workflow_id"] as? String) == "wfl_abc"
@@ -540,7 +587,7 @@ class EventsManagerTests: TestCase {
         let map = (event as FeatureEvent).toMap()
 
         expect(map["discriminator"] as? String) == "workflows"
-        expect(map["type"] as? String) == "workflows_step_completed"
+        expect(map["type"] as? String) == "workflow_step_completed"
         expect(map["to_step_id"] as? String) == "step-2"
         expect(map["from_step_id"]).to(beNil())
     }
@@ -555,14 +602,13 @@ class EventsManagerTests: TestCase {
                 localeIdentifier: "en_US",
                 traceId: "trace-xyz",
                 isFirstStep: true,
-                isLastStep: false,
-                isLastVariantStep: true
+                isLastStep: false
             )
         )
         let map = (event as FeatureEvent).toMap()
 
         expect(map["discriminator"] as? String) == "workflows"
-        expect(map["type"] as? String) == "workflows_close"
+        expect(map["type"] as? String) == "workflow_close"
         expect(map["id"] as? String) == creationData.id.uuidString
         expect(map["timestamp"] as? UInt64) == creationData.date.millisecondsSince1970
         expect(map["workflow_id"] as? String) == "wfl_abc"
@@ -571,7 +617,6 @@ class EventsManagerTests: TestCase {
         expect(map["trace_id"] as? String) == "trace-xyz"
         expect(map["is_first_step"] as? Bool) == true
         expect(map["is_last_step"] as? Bool) == false
-        expect(map["is_last_variant_step"] as? Bool) == true
         expect(map["from_step_id"]).to(beNil())
         expect(map["to_step_id"]).to(beNil())
         expect(map["entry_reason"]).to(beNil())
@@ -588,9 +633,12 @@ class EventsManagerTests: TestCase {
                 entryReason: "start",
                 isFirstStep: true,
                 isLastStep: false,
-                experimentId: "exp-1",
-                experimentVariant: "variant-a",
-                isLastVariantStep: true
+                workflowBlobRef: "blob-ref-1",
+                fallbackOriginalStepId: "step-1-original",
+                experiment: .init(
+                    experimentId: "exp-1",
+                    experimentVariant: "variant-a"
+                )
             )
         )
         let map = (event as FeatureEvent).toMap()
@@ -602,7 +650,8 @@ class EventsManagerTests: TestCase {
         expect(map["is_last_step"] as? Bool) == false
         expect(map["experiment_id"] as? String) == "exp-1"
         expect(map["experiment_variant"] as? String) == "variant-a"
-        expect(map["is_last_variant_step"] as? Bool) == true
+        expect(map["blob_ref"] as? String) == "blob-ref-1"
+        expect(map["fallback_original_step_id"] as? String) == "step-1-original"
     }
 
     func testWorkflowEventToMapOmitsNilOptionalFields() {
@@ -620,7 +669,8 @@ class EventsManagerTests: TestCase {
         expect(map["is_last_step"]).to(beNil())
         expect(map["experiment_id"]).to(beNil())
         expect(map["experiment_variant"]).to(beNil())
-        expect(map["is_last_variant_step"]).to(beNil())
+        expect(map["blob_ref"]).to(beNil())
+        expect(map["fallback_original_step_id"]).to(beNil())
     }
 
     // MARK: - flushAllEvents
@@ -641,6 +691,146 @@ class EventsManagerTests: TestCase {
         expect(self.api.invokedPostPaywallEventsParameters) == [[try createStoredFeatureEvent(from: event)]]
 
         await self.verifyEmptyStore()
+    }
+
+    func testFlushDoesNotReplayEventAfterMalformedRow() async throws {
+        let directory = Self.uniqueCachesDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let handler = try self.usePersistedFeatureEventStore(in: directory)
+        try await handler.append(line: "not an event")
+        let event = await self.storeRandomEvent()
+
+        let result = try await self.manager.flushFeatureEvents(batchSize: 2)
+
+        expect(result) == 1
+        expect(self.api.invokedPostPaywallEventsParameters) == [[try self.createStoredFeatureEvent(from: event)]]
+    }
+
+    func testFlushContinuesPastMalformedOnlyBatch() async throws {
+        let directory = Self.uniqueCachesDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let handler = try self.usePersistedFeatureEventStore(in: directory)
+        try await handler.append(line: "not an event")
+        try await handler.append(line: "not an event either")
+        let event = await self.storeRandomEvent()
+
+        let result = try await self.manager.flushFeatureEvents(batchSize: 2)
+
+        expect(result) == 1
+        expect(self.api.invokedPostPaywallEventsParameters) == [[try self.createStoredFeatureEvent(from: event)]]
+        self.logger.verifyMessageWasLogged(
+            EventsManagerStrings.feature_event_flush_discarding_malformed_rows(2),
+            level: .warn,
+            expectedCount: 1
+        )
+    }
+
+    func testFlushAcknowledgesEmptyLines() async throws {
+        let directory = Self.uniqueCachesDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let handler = try self.usePersistedFeatureEventStore(in: directory)
+        let event1 = await self.storeRandomEvent()
+        try await handler.append(line: "")
+        let event2 = await self.storeRandomEvent()
+
+        let result = try await self.manager.flushFeatureEvents(batchSize: 2)
+
+        expect(result) == 2
+        expect(self.api.invokedPostPaywallEventsParameters) == [
+            [try self.createStoredFeatureEvent(from: event1)],
+            [try self.createStoredFeatureEvent(from: event2)]
+        ]
+    }
+
+    func testFlushWithLineSeparatorPreservesEventsTrackedWhileUploading() async throws {
+        let directory = Self.uniqueCachesDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let handler = try self.usePersistedFeatureEventStore(in: directory)
+        let manager = try XCTUnwrap(self.manager)
+        let api = try XCTUnwrap(self.api)
+
+        let firstEvent = try XCTUnwrap(StoredFeatureEvent(event: PaywallEvent.close(.random(), .random()),
+                                                          userID: "user\u{2028}id",
+                                                          feature: .paywalls,
+                                                          appSessionID: self.appSessionID,
+                                                          eventDiscriminator: nil))
+        let nextEvent: PaywallEvent = .close(.random(), .random())
+        await FeatureEventStore(handler: handler).store(firstEvent)
+        api.stubbedPostPaywallEventsCallback = { completion in
+            api.stubbedPostPaywallEventsCallback = nil
+            Task {
+                await manager.track(featureEvent: nextEvent)
+                completion(nil)
+            }
+        }
+
+        let result = try await manager.flushFeatureEvents(batchSize: 10)
+
+        expect(result) == 2
+        expect(api.invokedPostPaywallEventsParameters) == [
+            [firstEvent],
+            [try self.createStoredFeatureEvent(from: nextEvent)]
+        ]
+    }
+
+    func testFlushLimitsMalformedOnlyBatches() async throws {
+        let directory = Self.uniqueCachesDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let handler = try self.usePersistedFeatureEventStore(in: directory)
+        for _ in 0..<EventsManager.maxBatchesPerFlush {
+            try await handler.append(line: "not an event")
+        }
+        let event = await self.storeRandomEvent()
+
+        let firstResult = try await self.manager.flushFeatureEvents(batchSize: 1)
+        expect(firstResult) == 0
+        expect(self.api.invokedPostPaywallEvents) == false
+
+        let secondResult = try await self.manager.flushFeatureEvents(batchSize: 1)
+        expect(secondResult) == 1
+        expect(self.api.invokedPostPaywallEventsParameters) == [[try self.createStoredFeatureEvent(from: event)]]
+    }
+
+    func testFlushWithSuccessfullySyncedErrorAcknowledgesMalformedRows() async throws {
+        let directory = Self.uniqueCachesDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let handler = try self.usePersistedFeatureEventStore(in: directory)
+        try await handler.append(line: "not an event")
+        let event = await self.storeRandomEvent()
+        self.api.stubbedPostPaywallEventsCompletionResult = .networkError(
+            .errorResponse(.defaultResponse, .invalidRequest)
+        )
+
+        let result = try await self.manager.flushFeatureEvents(batchSize: 2)
+
+        expect(result) == 1
+        expect(self.api.invokedPostPaywallEventsParameters) == [[try self.createStoredFeatureEvent(from: event)]]
+        let remainingContents = try await handler.readFile()
+        expect(remainingContents).to(beEmpty())
+    }
+
+    func testFlushWithRetryableErrorRetainsMalformedAndValidRows() async throws {
+        let directory = Self.uniqueCachesDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let handler = try self.usePersistedFeatureEventStore(in: directory)
+        try await handler.append(line: "not an event")
+        let event = await self.storeRandomEvent()
+        let originalContents = try await handler.readFile()
+        let expectedError: NetworkError = .offlineConnection()
+        self.api.stubbedPostPaywallEventsCompletionResult = .networkError(expectedError)
+
+        do {
+            _ = try await self.manager.flushFeatureEvents(batchSize: 2)
+            fail("Expected error")
+        } catch BackendError.networkError(expectedError) {
+            // Expected
+        } catch {
+            throw error
+        }
+
+        let remainingContents = try await handler.readFile()
+        expect(remainingContents) == originalContents
+        expect(self.api.invokedPostPaywallEventsParameters) == [[try self.createStoredFeatureEvent(from: event)]]
     }
 
     func testFlushTwice() async throws {
@@ -871,6 +1061,185 @@ class EventsManagerTests: TestCase {
 
     // MARK: - flushAllEvents with ad events
 
+    func testAdFlushPreservesEventsAppendedWhileShortBatchIsUploading() async throws {
+        let adStore = AdEventStore(handler: MockFileHandler())
+        self.createManagerWithAdEvents(adEventStore: adStore)
+        let manager = try XCTUnwrap(self.manager)
+
+        let firstEvent: AdEvent = .randomDisplayedEvent()
+        let newEvents: [AdEvent] = [.randomDisplayedEvent(), .randomDisplayedEvent()]
+        await manager.track(adEvent: firstEvent)
+        self.api.stubbedPostAdEventsCallback = { completion in
+            Task {
+                for event in newEvents {
+                    await manager.track(adEvent: event)
+                }
+                completion(nil)
+            }
+        }
+
+        let firstFlush = try await manager.flushAllEvents(batchSize: 10)
+        expect(firstFlush) == 1
+        let firstBatch = [try self.createStoredAdEvent(from: firstEvent)]
+        expect(self.api.invokedPostAdEventsParameters) == [firstBatch]
+
+        self.api.stubbedPostAdEventsCallback = nil
+        let secondFlush = try await manager.flushAllEvents(batchSize: 10)
+        expect(secondFlush) == newEvents.count
+        let secondBatch = try newEvents.map(self.createStoredAdEvent(from:))
+        expect(self.api.invokedPostAdEventsParameters) == [firstBatch, secondBatch]
+    }
+
+    func testAdFlushWithLineSeparatorPreservesEventsTrackedWhileUploading() async throws {
+        self.createManagerWithAdEvents(adEventStore: AdEventStore(handler: MockFileHandler()))
+        let manager = try XCTUnwrap(self.manager)
+
+        let firstEvent: AdEvent = .randomDisplayedEvent(placement: "home\u{2028}screen")
+        let nextEvent: AdEvent = .randomDisplayedEvent()
+        await manager.track(adEvent: firstEvent)
+        self.api.stubbedPostAdEventsCallback = { completion in
+            Task {
+                await manager.track(adEvent: nextEvent)
+                completion(nil)
+            }
+        }
+
+        let firstFlush = try await manager.flushAllEvents(batchSize: 10)
+        self.api.stubbedPostAdEventsCallback = nil
+        let secondFlush = try await manager.flushAllEvents(batchSize: 10)
+
+        expect(firstFlush) == 1
+        expect(secondFlush) == 1
+        expect(self.api.invokedPostAdEventsParameters) == [
+            [try self.createStoredAdEvent(from: firstEvent)],
+            [try self.createStoredAdEvent(from: nextEvent)]
+        ]
+    }
+
+    func testAdFlushAcknowledgesMalformedRowsWithUploadedEvents() async throws {
+        let handler = MockFileHandler()
+        self.createManagerWithAdEvents(adEventStore: AdEventStore(handler: handler))
+        let firstEvent: AdEvent = .randomDisplayedEvent()
+        let secondEvent: AdEvent = .randomDisplayedEvent()
+        let nextEvent: AdEvent = .randomDisplayedEvent()
+        await self.manager.track(adEvent: firstEvent)
+        try await handler.append(line: "malformed event")
+        await self.manager.track(adEvent: secondEvent)
+        await self.manager.track(adEvent: nextEvent)
+
+        let firstFlush = try await self.manager.flushAllEvents(batchSize: 3)
+        let secondFlush = try await self.manager.flushAllEvents(batchSize: 3)
+
+        expect(firstFlush) == 2
+        expect(secondFlush) == 1
+        let firstBatch = try [firstEvent, secondEvent].map(self.createStoredAdEvent(from:))
+        expect(self.api.invokedPostAdEventsParameters) == [firstBatch, [try self.createStoredAdEvent(from: nextEvent)]]
+    }
+
+    func testAdFlushDiscardsMalformedOnlyBatchWithoutUploading() async throws {
+        let handler = MockFileHandler()
+        self.createManagerWithAdEvents(adEventStore: AdEventStore(handler: handler))
+        try await handler.append(line: "malformed event")
+        let event: AdEvent = .randomDisplayedEvent()
+        await self.manager.track(adEvent: event)
+
+        let firstFlush = try await self.manager.flushAllEvents(batchSize: 1)
+        expect(firstFlush) == 0
+        expect(self.api.invokedPostAdEvents) == false
+
+        let secondFlush = try await self.manager.flushAllEvents(batchSize: 1)
+        expect(secondFlush) == 1
+        expect(self.api.invokedPostAdEventsParameters) == [[try self.createStoredAdEvent(from: event)]]
+        self.logger.verifyMessageWasLogged(
+            EventsManagerStrings.ad_event_flush_discarding_malformed_rows(1),
+            level: .warn,
+            expectedCount: 1
+        )
+    }
+
+    func testAdFlushSkipsAcknowledgementWhenReadFails() async throws {
+        struct ReadError: Error {}
+
+        let handler = MockFileHandler()
+        self.createManagerWithAdEvents(adEventStore: AdEventStore(handler: handler))
+        let event: AdEvent = .randomDisplayedEvent()
+        await self.manager.track(adEvent: event)
+        await handler.setReadLinesError(ReadError())
+
+        let firstFlush = try await self.manager.flushAllEvents(batchSize: 10)
+        expect(firstFlush) == 0
+        expect(self.api.invokedPostAdEvents) == false
+        let removeCallCount = await handler.removeFirstLinesCallCount
+        expect(removeCallCount) == 0
+
+        let secondFlush = try await self.manager.flushAllEvents(batchSize: 10)
+        expect(secondFlush) == 1
+        expect(self.api.invokedPostAdEventsParameters) == [[try self.createStoredAdEvent(from: event)]]
+    }
+
+    func testAdFlushAcknowledgesOnlyFetchedRowsOnSuccessfullySyncedError() async throws {
+        let handler = MockFileHandler()
+        self.createManagerWithAdEvents(adEventStore: AdEventStore(handler: handler))
+        let manager = try XCTUnwrap(self.manager)
+        try await handler.append(line: "malformed event")
+        let firstEvent: AdEvent = .randomDisplayedEvent()
+        let nextEvent: AdEvent = .randomDisplayedEvent()
+        await manager.track(adEvent: firstEvent)
+        let error: BackendError = .networkError(.errorResponse(.defaultResponse, .invalidRequest))
+        self.api.stubbedPostAdEventsCallback = { completion in
+            Task {
+                await manager.track(adEvent: nextEvent)
+                completion(error)
+            }
+        }
+
+        await expect { try await manager.flushAllEvents(batchSize: 10) }.to(throwError(error))
+        self.api.stubbedPostAdEventsCallback = nil
+
+        let secondFlush = try await manager.flushAllEvents(batchSize: 10)
+        expect(secondFlush) == 1
+        let firstBatch = [try self.createStoredAdEvent(from: firstEvent)]
+        let secondBatch = [try self.createStoredAdEvent(from: nextEvent)]
+        expect(self.api.invokedPostAdEventsParameters) == [firstBatch, secondBatch]
+    }
+
+    func testAdFlushRetainsEntireBatchOnRetryableError() async throws {
+        let handler = MockFileHandler()
+        let adStore = AdEventStore(handler: handler)
+        self.createManagerWithAdEvents(adEventStore: adStore)
+        try await handler.append(line: "malformed event")
+        let event: AdEvent = .randomDisplayedEvent()
+        await self.manager.track(adEvent: event)
+        let error: BackendError = .networkError(.offlineConnection())
+        self.api.stubbedPostAdEventsCompletionResult = error
+
+        await expect { try await self.manager.flushAllEvents(batchSize: 10) }.to(throwError(error))
+        let retainedBatch = await adStore.fetch(10)
+        let expectedEvents = [try self.createStoredAdEvent(from: event)]
+        expect(retainedBatch.consumedLineCount) == 2
+        expect(retainedBatch.events) == expectedEvents
+
+        self.api.stubbedPostAdEventsCompletionResult = nil
+        let retriedFlush = try await self.manager.flushAllEvents(batchSize: 10)
+        expect(retriedFlush) == 1
+        expect(self.api.invokedPostAdEventsParameters) == [expectedEvents, expectedEvents]
+        let remainingBatch = await adStore.fetch(10)
+        expect(remainingBatch.consumedLineCount) == 0
+    }
+
+    func testDisablingRecordingStillUploadsPreviouslyStoredEvents() async throws {
+        self.createManagerWithAdEvents()
+        let tracker = AdTracker(eventsManager: self.manager, enabled: true)
+        await self.manager.track(adEvent: .randomDisplayedEvent())
+
+        tracker.isEnabled = false
+        let flushed = try await self.manager.flushAllEvents(batchSize: 10)
+
+        expect(flushed) == 1
+        expect(self.api.invokedPostAdEventsParameters.first).to(haveCount(1))
+        expect(tracker.isEnabled) == false
+    }
+
     func testFlushAllEventsFlushesFeatureAndAdEvents() async throws {
         self.createManagerWithAdEvents()
 
@@ -895,6 +1264,20 @@ class EventsManagerTests: TestCase {
         await self.verifyEmptyStore()
         expect(self.api.invokedPostPaywallEvents) == true
         expect(self.api.invokedPostAdEvents) == true
+    }
+
+    func testAdFlushSuccessIsLoggedAfterClearingStoredEvents() async throws {
+        let logger = try XCTUnwrap(self.logger)
+        defer { self.manager = nil }
+        self.createManagerWithAdEvents {
+            logger.verifyMessageWasNotLogged(EventsManagerStrings.ad_events_flushed_successfully)
+        }
+        await self.manager.track(adEvent: .randomDisplayedEvent())
+
+        let result = try await self.manager.flushAllEvents(batchSize: 10)
+
+        expect(result) == 1
+        self.logger.verifyMessageWasLogged(EventsManagerStrings.ad_events_flushed_successfully)
     }
 
     func testFlushAllEventsReturnsZeroWhenBothStoresEmpty() async throws {
@@ -1443,6 +1826,18 @@ class EventsManagerTests: TestCase {
 @available(iOS 15.0, tvOS 15.0, macOS 12.0, watchOS 8.0, *)
 private extension EventsManagerTests {
 
+    func usePersistedFeatureEventStore(in directory: URL) throws -> FileHandler {
+        let handler = try FileHandler(directory.appendingPathComponent("feature_events"))
+        self.manager = .init(
+            internalAPI: self.api,
+            userProvider: self.userProvider,
+            store: FeatureEventStore(handler: handler),
+            systemInfo: MockSystemInfo(finishTransactions: true),
+            appSessionID: self.appSessionID
+        )
+        return handler
+    }
+
     /// Waits briefly for fire-and-forget priority flush Tasks to complete.
     func waitForPriorityFlush() async throws {
         try await Task.sleep(nanoseconds: 100_000_000)
@@ -1478,6 +1873,10 @@ private extension EventsManagerTests {
                                    eventDiscriminator: nil))
     }
 
+    func createStoredAdEvent(from event: AdEvent) throws -> StoredAdEvent {
+        return try XCTUnwrap(.init(event: event, userID: Self.userID, appSessionID: self.appSessionID))
+    }
+
 }
 
 // MARK: - MockFeatureEventStore
@@ -1491,8 +1890,9 @@ private actor MockFeatureEventStore: FeatureEventStoreType {
         self.storedEvents.append(storedEvent)
     }
 
-    func fetch(_ count: Int) -> [StoredFeatureEvent] {
-        return Array(self.storedEvents.prefix(count))
+    func fetch(_ count: Int) -> EventBatch<StoredFeatureEvent> {
+        let events = Array(self.storedEvents.prefix(count))
+        return .init(events: events, consumedLineCount: events.count)
     }
 
     func clear(_ count: Int) {
@@ -1507,17 +1907,24 @@ private actor MockFeatureEventStore: FeatureEventStoreType {
 private actor MockAdEventStore: AdEventStoreType {
 
     var storedEvents: [StoredAdEvent] = []
+    private let onClear: @Sendable () -> Void
+
+    init(onClear: @escaping @Sendable () -> Void = {}) {
+        self.onClear = onClear
+    }
 
     func store(_ storedEvent: StoredAdEvent) {
         self.storedEvents.append(storedEvent)
     }
 
-    func fetch(_ count: Int) -> [StoredAdEvent] {
-        return Array(self.storedEvents.prefix(count))
+    func fetch(_ count: Int) -> EventBatch<StoredAdEvent> {
+        let events = Array(self.storedEvents.prefix(count))
+        return .init(events: events, consumedLineCount: events.count)
     }
 
     func clear(_ count: Int) {
         self.storedEvents.removeFirst(min(count, self.storedEvents.count))
+        self.onClear()
     }
 
 }

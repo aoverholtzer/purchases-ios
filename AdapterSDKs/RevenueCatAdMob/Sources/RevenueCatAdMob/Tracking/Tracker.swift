@@ -7,7 +7,7 @@
 import Foundation
 
 #if os(iOS) && canImport(GoogleMobileAds)
-@_spi(Experimental) import RevenueCat
+import RevenueCat
 
 @available(iOS 15.0, *)
 internal extension Tracking {
@@ -24,6 +24,7 @@ internal extension Tracking {
         func trackAdOpened(_ data: AdOpened)
         func trackAdRevenue(_ data: AdRevenue)
         func trackAdFailedToLoad(_ data: AdFailedToLoad)
+        func trackAdRewardEarnedUnverified(_ data: AdRewardEarnedUnverified)
     }
 
 }

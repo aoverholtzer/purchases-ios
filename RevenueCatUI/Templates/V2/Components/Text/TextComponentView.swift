@@ -22,6 +22,75 @@ import SwiftUI
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 struct TextComponentView: View {
 
+    private let viewModel: TextComponentViewModel
+
+    init(viewModel: TextComponentViewModel) {
+        self.viewModel = viewModel
+    }
+
+    var body: some View {
+        if self.viewModel.dependsOnComponentViewState {
+            SelectedTextComponentView { state in
+                self.content(state: state)
+            }
+        } else {
+            self.content(state: .default)
+        }
+    }
+
+}
+
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+private extension TextComponentView {
+
+    @ViewBuilder
+    func content(state: ComponentViewState) -> some View {
+        if self.viewModel.dependsOnSelectedPackageId {
+            SelectedPackageTextComponentView { selectedPackageId in
+                TextComponentContent(
+                    viewModel: self.viewModel,
+                    componentViewState: state,
+                    selectedPackageId: selectedPackageId
+                )
+            }
+        } else {
+            TextComponentContent(viewModel: self.viewModel, componentViewState: state, selectedPackageId: nil)
+        }
+    }
+
+}
+
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+private struct SelectedTextComponentView<Content: View>: View {
+
+    @Environment(\.componentViewState)
+    private var componentViewState
+
+    let content: (ComponentViewState) -> Content
+
+    var body: some View {
+        self.content(self.componentViewState)
+    }
+
+}
+
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+private struct SelectedPackageTextComponentView<Content: View>: View {
+
+    @Environment(\.selectedPackageId)
+    private var selectedPackageId
+
+    let content: (String?) -> Content
+
+    var body: some View {
+        self.content(self.selectedPackageId)
+    }
+
+}
+
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+private struct PackageDependentTextComponentView<Content: View>: View {
+
     @EnvironmentObject
     private var packageContext: PackageContext
 
@@ -31,20 +100,32 @@ struct TextComponentView: View {
     @EnvironmentObject
     private var paywallPromoOfferCache: PaywallPromoOfferCache
 
-    @Environment(\.componentViewState)
-    private var componentViewState
+    let content: (PackageContext, Bool, PromotionalOffer?) -> Content
+
+    var body: some View {
+        self.content(
+            self.packageContext,
+            self.introOfferEligibilityContext.isEligible(package: self.packageContext.package),
+            self.paywallPromoOfferCache.get(for: self.packageContext.package)
+        )
+    }
+
+}
+
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+private struct TextComponentContent: View {
 
     @Environment(\.screenCondition)
     private var screenCondition
+
+    @Environment(\.paywallWindowSize)
+    private var paywallWindowSize
 
     @Environment(\.countdownTime)
     private var countdownTime: CountdownTime?
 
     @Environment(\.customPaywallVariables)
     private var customVariables
-
-    @Environment(\.selectedPackageId)
-    private var selectedPackageId
 
     @Environment(\.paywallStateValues)
     private var paywallStateValues
@@ -57,35 +138,113 @@ struct TextComponentView: View {
     @Environment(\.dynamicTypeSize)
     private var dynamicTypeSize
 
-    @Environment(\.isPaywallLoading)
-    private var isPaywallLoading
+    @Environment(\.redactionReasons) private var redactionReasons
 
-    private let viewModel: TextComponentViewModel
+    @Environment(\.offerEligibilityLoading)
+    private var offerEligibilityLoading
 
-    internal init(viewModel: TextComponentViewModel) {
-        self.viewModel = viewModel
+    @Environment(\.offerEligibilityAvailability)
+    private var offerEligibilityAvailability
+
+    @Environment(\.accessibilityVoiceOverEnabled)
+    private var accessibilityVoiceOverEnabled
+
+#if DEBUG
+    @Environment(\.voiceOverEnabledOverride)
+    private var voiceOverEnabledOverride
+#endif
+
+    private var isVoiceOverRunning: Bool {
+#if DEBUG
+        if let override = self.voiceOverEnabledOverride {
+            return override
+        }
+#endif
+        return self.accessibilityVoiceOverEnabled
     }
 
+    let viewModel: TextComponentViewModel
+    let componentViewState: ComponentViewState
+    let selectedPackageId: String?
+
     var body: some View {
-        let isEligibleForIntroOffer = self.introOfferEligibilityContext.isEligible(
-            package: self.packageContext.package
+        if self.viewModel.dependsOnPackageContext {
+            PackageDependentTextComponentView { packageContext, isEligibleForIntroOffer, promoOffer in
+                self.render(
+                    packageContext: packageContext,
+                    isEligibleForIntroOffer: isEligibleForIntroOffer,
+                    promoOffer: promoOffer
+                )
+            }
+        } else {
+            self.render(packageContext: nil, isEligibleForIntroOffer: false, promoOffer: nil)
+        }
+    }
+
+}
+
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+private extension TextComponentContent {
+
+    func shouldRedactWhileLoading(
+        packageContext: PackageContext?,
+        isEligibleForIntroOffer: Bool,
+        isEligibleForPromoOffer: Bool
+    ) -> Bool {
+        guard !self.offerEligibilityLoading.isEmpty else {
+            return false
+        }
+
+        return self.viewModel.redactsWhileOfferEligibilityLoads(
+            state: self.componentViewState,
+            condition: self.screenCondition,
+            offerEligibility: .init(
+                isEligibleForIntroOffer: isEligibleForIntroOffer,
+                isEligibleForPromoOffer: isEligibleForPromoOffer,
+                loading: self.offerEligibilityAvailability.loading(
+                    self.offerEligibilityLoading,
+                    for: packageContext?.package
+                )
+            ),
+            conditionContext: self.viewModel.uiConfigProvider.conditionContext(
+                selectedPackageId: self.selectedPackageId,
+                customVariables: self.customVariables,
+                stateValues: self.paywallStateValues,
+                stateDefaults: self.paywallStateDefaults,
+                windowSize: self.paywallWindowSize
+            )
         )
-        let promoOffer = self.paywallPromoOfferCache.get(for: self.packageContext.package)
-        viewModel.styles(
+    }
+
+    @MainActor
+    func render(
+        packageContext: PackageContext?,
+        isEligibleForIntroOffer: Bool,
+        promoOffer: PromotionalOffer?
+    ) -> some View {
+        let shouldRedactWhileLoading = self.shouldRedactWhileLoading(
+            packageContext: packageContext,
+            isEligibleForIntroOffer: isEligibleForIntroOffer,
+            isEligibleForPromoOffer: promoOffer != nil
+        )
+        return self.viewModel.styles(
             state: self.componentViewState,
             condition: self.screenCondition,
             selectedPackageId: self.selectedPackageId,
-            packageContext: self.packageContext,
+            packageContext: packageContext,
             isEligibleForIntroOffer: isEligibleForIntroOffer,
             promoOffer: promoOffer,
             countdownTime: countdownTime,
             customVariables: self.customVariables,
             stateValues: self.paywallStateValues,
-            stateDefaults: self.paywallStateDefaults
+            stateDefaults: self.paywallStateDefaults,
+            windowSize: self.paywallWindowSize,
+            isVoiceOverRunning: self.isVoiceOverRunning
         ) { style in
             if style.visible {
                 NonLocalizedMarkdownText(
                     text: style.text,
+                    accessibilityText: style.accessibilityText,
                     font: style.font,
                     fontWeight: style.fontWeight,
                     componentName: style.name
@@ -93,7 +252,7 @@ struct TextComponentView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(style.textAlignment)
                     .foregroundColorScheme(style.color)
-                    .redacted(reason: isPaywallLoading ? .placeholder : [])
+                    .redacted(reason: shouldRedactWhileLoading ? .placeholder : self.redactionReasons)
                     .padding(style.padding)
                     .size(style.size,
                           horizontalAlignment: style.horizontalAlignment)
@@ -107,7 +266,7 @@ struct TextComponentView: View {
 
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 /// Parses markdown using AttributedString and does not use bundle assets for localization
-private struct NonLocalizedMarkdownText: View {
+struct NonLocalizedMarkdownText: View {
 
     @Environment(\.componentInteractionLogger)
     private var componentInteractionLogger
@@ -115,12 +274,69 @@ private struct NonLocalizedMarkdownText: View {
     @Environment(\.openURL)
     private var parentOpenURL
 
+    @Environment(\.urlOpenedNotifier)
+    private var urlOpenedNotifier
+
     let text: String
+    /// Spoken replacement for `text` when the displayed form reads poorly (e.g. "$1.24/mo").
+    var accessibilityText: String?
     let font: Font
     let fontWeight: Font.Weight
     let componentName: String?
 
+    init(
+        text: String,
+        accessibilityText: String? = nil,
+        font: Font,
+        fontWeight: Font.Weight,
+        componentName: String? = nil
+    ) {
+        self.text = text
+        self.accessibilityText = accessibilityText
+        self.font = font
+        self.fontWeight = fontWeight
+        self.componentName = componentName
+    }
+
     var markdownText: AttributedString? {
+        let key = MarkdownCache.Key(text: self.text, font: self.font, fontWeight: self.fontWeight)
+        if let hit = MarkdownCache.shared[key] {
+            return hit
+        }
+        guard let parsed = self.parseMarkdown() else { return nil }
+        MarkdownCache.shared[key] = parsed
+        return parsed
+    }
+
+    var body: some View {
+        Group {
+            if let markdownText = self.markdownText {
+                // Use markdown if we can successfully parse it
+                Text(markdownText)
+                    .environment(\.openURL, OpenURLAction { url in
+                        self.openLink(url)
+                        return .handled
+                    })
+                    .applyIfLet(self.spokenAccessibilityLabel) { view, label in
+                        view.accessibilityLabel(label)
+                    }
+                    .markdownLinkAccessibilityActions(
+                        Self.markdownLinks(in: markdownText),
+                        openLink: self.openLink
+                    )
+            } else {
+                // Display text as is because markdown is priority
+                Text(self.text)
+                    .font(self.font)
+                    .fontWeight(self.fontWeight)
+                    .applyIfLet(self.spokenAccessibilityLabel) { view, label in
+                        view.accessibilityLabel(label)
+                    }
+            }
+        }
+    }
+
+    private func parseMarkdown() -> AttributedString? {
         /*
          The intended behavior is:
          * If the font weight of the text is <= Bold, Markdown bold should be Bold
@@ -153,34 +369,159 @@ private struct NonLocalizedMarkdownText: View {
             }
         }
 
+        // Handle underline with <u>text</u> syntax
+        attrString = MarkdownUnderlineFormatter.apply(to: attrString)
+
         return attrString
     }
 
-    var body: some View {
-        Group {
-            if let markdownText = self.markdownText {
-                // Use markdown if we can successfully parse it
-                Text(markdownText)
-                    .environment(\.openURL, OpenURLAction { url in
-                        _ = self.componentInteractionLogger(.paywallTextMarkdownLinkTap(
-                            componentName: self.componentName,
-                            url: url
-                        ))
+    private func openLink(_ url: URL) {
+        _ = self.componentInteractionLogger(.paywallTextMarkdownLinkTap(
+            componentName: self.componentName,
+            url: url
+        ))
 #if os(watchOS)
-                        self.parentOpenURL(url)
+        // watchOS doesn't report whether opening succeeded, so we notify right away.
+        self.parentOpenURL(url)
+        self.urlOpenedNotifier(url)
 #else
-                        self.parentOpenURL(url) { _ in }
+        self.parentOpenURL(url) { success in
+            if success {
+                self.urlOpenedNotifier(url)
+            }
+        }
 #endif
-                        return .handled
-                    })
+    }
+
+    /// One run per link: `.inlineOnly` parsing drops emphasis intents inside link text, so styling
+    /// there cannot split a link into several partial actions.
+    static func markdownLinks(in attrString: AttributedString) -> [MarkdownLink] {
+        attrString.runs.compactMap { run in
+            guard let url = run.link else {
+                return nil
+            }
+
+            return MarkdownLink(
+                title: String(attrString[run.range].characters),
+                url: url
+            )
+        }
+    }
+
+    /// A `Text` rather than a `String`: the spoken variant is built from the source copy, so it
+    /// still carries markdown, and `Text` is what knows how to drop it.
+    private var spokenAccessibilityLabel: Text? {
+        guard let accessibilityText = self.accessibilityText else {
+            return nil
+        }
+
+        guard let markdown = try? AttributedString(
+            markdown: accessibilityText,
+            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnly)
+        ) else {
+            return Text(accessibilityText)
+        }
+
+        // `<u>` is ours, not markdown, so the parser leaves the tags in the characters.
+        return Text(MarkdownUnderlineFormatter.apply(to: markdown))
+    }
+}
+
+struct MarkdownLink {
+    let title: String
+    let url: URL
+}
+
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+private extension View {
+
+    /// `Text` links are reachable only through the Links rotor, where focus can fall back to the
+    /// enclosing paragraph before the link is activated. Custom actions always reach them.
+    ///
+    /// Covered by a VoiceOver pass on device, not a test: custom actions are not inspectable from
+    /// SwiftUI and XCUITest cannot enumerate them. `markdownLinks(in:)` is unit tested.
+    @ViewBuilder
+    func markdownLinkAccessibilityActions(
+        _ links: [MarkdownLink],
+        openLink: @escaping (URL) -> Void
+    ) -> some View {
+        if links.isEmpty {
+            self
+        } else if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
+            self.accessibilityActions {
+                ForEach(Array(links.enumerated()), id: \.offset) { _, link in
+                    Button(link.title) {
+                        openLink(link.url)
+                    }
+                }
+            }
+        } else {
+            self
+        }
+    }
+
+}
+
+/// Bounds the number of retained strings, including changing countdown text.
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+private final class MarkdownCache {
+
+    static let shared = MarkdownCache()
+
+    private let cache = NSCache<Key, Entry>()
+
+    private init() {
+        self.cache.countLimit = 256
+    }
+
+    subscript(key: Key) -> AttributedString? {
+        get { self.cache.object(forKey: key)?.value }
+        set {
+            if let newValue {
+                self.cache.setObject(Entry(value: newValue), forKey: key)
             } else {
-                // Display text as is because markdown is priority
-                Text(self.text)
-                    .font(self.font)
-                    .fontWeight(self.fontWeight)
+                self.cache.removeObject(forKey: key)
             }
         }
     }
+
+    final class Key: NSObject {
+
+        let text: String
+        let font: Font
+        let fontWeight: Font.Weight
+
+        init(text: String, font: Font, fontWeight: Font.Weight) {
+            self.text = text
+            self.font = font
+            self.fontWeight = fontWeight
+        }
+
+        override var hash: Int {
+            var hasher = Hasher()
+            hasher.combine(self.text)
+            hasher.combine(self.font)
+            hasher.combine(self.fontWeight)
+            return hasher.finalize()
+        }
+
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? Key else { return false }
+            return self.text == other.text && self.font == other.font && self.fontWeight == other.fontWeight
+        }
+
+    }
+
+    private final class Entry {
+
+        let value: AttributedString
+
+        init(value: AttributedString) {
+            self.value = value
+        }
+
+    }
+
 }
 
 private extension Font.Weight {
@@ -258,12 +599,12 @@ struct TextComponentView_Previews: PreviewProvider {
         .previewDisplayName("Detected Platform")
 
         defaultPreview
-        .environment(\.isPaywallLoading, true)
-        .previewDisplayName("Default (Loading)")
+        .environment(\.offerEligibilityLoading, [.intro, .promo])
+        .previewDisplayName("Default (Loading, static text)")
 
         platformPreview
-        .environment(\.isPaywallLoading, true)
-        .previewDisplayName("Detected Platform (Loading)")
+        .environment(\.offerEligibilityLoading, [.intro, .promo])
+        .previewDisplayName("Detected Platform (Loading, static text)")
 
         // Markdown
         TextComponentView(
@@ -273,7 +614,7 @@ struct TextComponentView_Previews: PreviewProvider {
                     locale: Locale.current,
                     localizedStrings: [
                         // swiftlint:disable:next line_length
-                        "id_1": .string("Hello, world\n**bold**\n_italic_ \n`code`\n[RevenueCat](https://revenuecat.com)")
+                        "id_1": .string("Hello, world\n**bold**\n_italic_ \n`code`\n<u>underline</u>\n<u>**_underlined italic bold_**</u>\n[RevenueCat](https://revenuecat.com)")
                     ]
                 ),
                 uiConfigProvider: .init(uiConfig: PreviewUIConfig.make()),

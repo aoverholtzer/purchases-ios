@@ -19,7 +19,7 @@ import Foundation
 typealias PresentedButtonPartial = PaywallComponent.PartialButtonComponent
 
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
-class ButtonComponentViewModel {
+class ButtonComponentViewModel: OfferEligibilityVisibilityDependency {
 
     /// A mirror of ButtonComponent.Action, with the sole purpose of being able to change the type of urlLid parameters
     /// of some Destination's to actual URLs.
@@ -52,10 +52,14 @@ class ButtonComponentViewModel {
     let action: Action
     let stackViewModel: StackComponentViewModel
     let sheetStackViewModel: StackComponentViewModel?
+    let sheetPackageValidator: PackageValidator?
 
     private let componentVisible: Bool?
+    private let announcesOwnContent: Bool
+    let localizedBundle: Bundle
     private let uiConfigProvider: UIConfigProvider
     private let presentedOverrides: PresentedOverrides<PresentedButtonPartial>?
+    let dependsOnOfferEligibility: Bool
 
     // swiftlint:disable:next cyclomatic_complexity
     init(
@@ -64,6 +68,7 @@ class ButtonComponentViewModel {
         offering: Offering,
         stackViewModel: StackComponentViewModel,
         sheetStackViewModel: StackComponentViewModel? = nil,
+        sheetPackageValidator: PackageValidator? = nil,
         uiConfigProvider: UIConfigProvider,
         discardRules: Bool = false
     ) throws {
@@ -72,9 +77,12 @@ class ButtonComponentViewModel {
         self.localizationProvider = localizationProvider
         self.stackViewModel = stackViewModel
         self.sheetStackViewModel = sheetStackViewModel
+        self.sheetPackageValidator = sheetPackageValidator
         self.componentVisible = component.visible
         self.uiConfigProvider = uiConfigProvider
-        self.presentedOverrides = component.overrides?.toPresentedOverrides(discardRules: discardRules)
+        let presentedOverrides = component.overrides?.toPresentedOverrides(discardRules: discardRules)
+        self.presentedOverrides = presentedOverrides
+        self.dependsOnOfferEligibility = presentedOverrides?.contains(where: \.dependsOnOfferEligibility) ?? false
 
         let localizedStrings = localizationProvider.localizedStrings
 
@@ -117,6 +125,51 @@ class ButtonComponentViewModel {
         case .unknown:
             self.action = .unknown
         }
+
+        // Both resolved once here: the stack walk is the expensive part, and looking up the
+        // localized bundle repeatedly would repeat a path search on every render.
+        self.announcesOwnContent = stackViewModel.containsAnnounceableContent
+        self.localizedBundle = Localization.localizedBundle(localizationProvider.locale)
+    }
+
+    /// A screen reader label for buttons that announce nothing on their own, like an icon-only
+    /// close button. `nil` when the button already announces something, or when the action's
+    /// meaning is opaque to us.
+    ///
+    /// `dismissesPaywall` distinguishes the two things a `navigate_back` button can do: inside a
+    /// workflow with somewhere to go back to it returns the user to the previous step, otherwise it
+    /// dismisses. The caller resolves that, so the word matches where the tap actually leads.
+    func derivedAccessibilityLabel(dismissesPaywall: Bool) -> String? {
+        guard !self.announcesOwnContent else {
+            return nil
+        }
+
+        let key: String?
+        switch self.action {
+        case .navigateBack:
+            key = dismissesPaywall ? "Close" : "Go back"
+        case .closeWorkflow:
+            key = "Close"
+        case .restorePurchases:
+            key = "Restore purchases"
+        case .navigateTo(.privacyPolicy):
+            key = "Privacy policy"
+        case .navigateTo(.terms):
+            key = "Terms and conditions"
+        case .navigateTo(.customerCenter):
+            key = "Manage subscription"
+        case .navigateTo(.offerCodeRedemptionSheet):
+            key = "Redeem code"
+        case .navigateTo(.url), .navigateTo(.webPaywallLink), .navigateTo(.unknown),
+             .sheet, .workflowTrigger, .unknown:
+            key = nil
+        }
+
+        guard let key else {
+            return nil
+        }
+
+        return self.localizedBundle.localizedString(forKey: key, value: nil, table: nil)
     }
 
     var hasUnknownAction: Bool {
@@ -134,6 +187,18 @@ class ButtonComponentViewModel {
         case .workflowTrigger: return false
         case .unknown: return true
         default: return false
+        }
+    }
+
+    func nativeNavigationRole(
+        dismissesPaywall: Bool,
+        useNativeIfPossible: Bool? = nil
+    ) -> NativePaywallCloseCoordinator.Role? {
+        guard useNativeIfPossible ?? self.component.useNativeIfPossible else { return nil }
+        switch self.action {
+        case .navigateBack: return dismissesPaywall ? .close : .back
+        case .closeWorkflow: return .close
+        default: return nil
         }
     }
 
@@ -163,14 +228,50 @@ class ButtonComponentViewModel {
         isEligibleForIntroOffer: Bool,
         isEligibleForPromoOffer: Bool,
         selectedPackageId: String?,
-        customVariables: [String: CustomVariableValue]
+        customVariables: [String: CustomVariableValue],
+        windowSize: CGSize? = nil
     ) -> Bool {
+        self.partial(
+            state: state, condition: condition,
+            isEligibleForIntroOffer: isEligibleForIntroOffer, isEligibleForPromoOffer: isEligibleForPromoOffer,
+            selectedPackageId: selectedPackageId, customVariables: customVariables, windowSize: windowSize
+        )?.visible ?? self.componentVisible ?? true
+    }
+
+    // swiftlint:disable:next function_parameter_count
+    func useNativeIfPossible(
+        state: ComponentViewState,
+        condition: ScreenCondition,
+        isEligibleForIntroOffer: Bool,
+        isEligibleForPromoOffer: Bool,
+        selectedPackageId: String?,
+        customVariables: [String: CustomVariableValue],
+        windowSize: CGSize? = nil
+    ) -> Bool {
+        self.partial(
+            state: state, condition: condition,
+            isEligibleForIntroOffer: isEligibleForIntroOffer, isEligibleForPromoOffer: isEligibleForPromoOffer,
+            selectedPackageId: selectedPackageId, customVariables: customVariables, windowSize: windowSize
+        )?.useNativeIfPossible ?? self.component.useNativeIfPossible
+    }
+
+    // swiftlint:disable:next function_parameter_count
+    private func partial(
+        state: ComponentViewState,
+        condition: ScreenCondition,
+        isEligibleForIntroOffer: Bool,
+        isEligibleForPromoOffer: Bool,
+        selectedPackageId: String?,
+        customVariables: [String: CustomVariableValue],
+        windowSize: CGSize?
+    ) -> PresentedButtonPartial? {
         let conditionContext = self.uiConfigProvider.conditionContext(
             selectedPackageId: selectedPackageId,
-            customVariables: customVariables
+            customVariables: customVariables,
+            windowSize: windowSize
         )
 
-        let partial = PresentedButtonPartial.buildPartial(
+        return PresentedButtonPartial.buildPartial(
             state: state,
             condition: condition,
             isEligibleForIntroOffer: isEligibleForIntroOffer,
@@ -178,8 +279,6 @@ class ButtonComponentViewModel {
             conditionContext: conditionContext,
             with: self.presentedOverrides
         )
-
-        return partial?.visible ?? self.componentVisible ?? true
     }
 
 }
@@ -190,7 +289,10 @@ extension PresentedButtonPartial: PresentedPartial {
         _ base: PaywallComponent.PartialButtonComponent?,
         with other: PaywallComponent.PartialButtonComponent?
     ) -> Self {
-        return .init(visible: other?.visible ?? base?.visible)
+        return .init(
+            visible: other?.visible ?? base?.visible,
+            useNativeIfPossible: other?.useNativeIfPossible ?? base?.useNativeIfPossible
+        )
     }
 
 }

@@ -44,6 +44,7 @@ final class PurchasesOrchestrator {
     private let _allowSharingAppStoreAccount: Atomic<Bool?> = nil
     private let cachedPurchaseContextByProductID: Atomic<[String: CachedPurchaseContext]> = .init([:])
     private let purchaseCompleteCallbacksByProductID: Atomic<[String: PurchaseCompletedBlock]> = .init([:])
+    private let inFlightPurchasesByProductID: Atomic<[String: DeferredTask<PurchaseResultData>]> = .init([:])
     private let isSyncingCachedTransactionMetadata: Atomic<Bool> = .init(false)
 
     private var appUserID: String { self.currentUserProvider.currentAppUserID }
@@ -77,6 +78,10 @@ final class PurchasesOrchestrator {
     private let eventsManager: EventsManagerType?
     private let webPurchaseRedemptionHelper: WebPurchaseRedemptionHelperType
     private let dateProvider: DateProvider
+    private let checkpointsManager = Atomic<AnyObject?>(nil)
+    private let checkpointResolver: CheckpointWorkflowResolver
+    private let storeKit2ProductPurchaser: StoreKit2ProductPurchaserType
+    private let purchaseParamsValidator: PurchaseParamsValidator
 
     let notificationCenter: NotificationCenter
 
@@ -127,6 +132,7 @@ final class PurchasesOrchestrator {
     }
 
     @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
+    // swiftlint:disable:next function_body_length
     convenience init(productsManager: ProductsManagerType,
                      paymentQueueWrapper: EitherPaymentQueueWrapper,
                      simulatedStorePurchaseHandler: SimulatedStorePurchaseHandlerType,
@@ -148,12 +154,15 @@ final class PurchasesOrchestrator {
                      storeKit2TransactionListener: StoreKit2TransactionListenerType,
                      storeKit2StorefrontListener: StoreKit2StorefrontListener,
                      storeKit2ObserverModePurchaseDetector: StoreKit2ObserverModePurchaseDetectorType,
+                     storeKit2ProductPurchaser: StoreKit2ProductPurchaserType,
                      storeMessagesHelper: StoreMessagesHelperType?,
                      diagnosticsSynchronizer: DiagnosticsSynchronizerType?,
                      diagnosticsTracker: DiagnosticsTrackerType?,
                      winBackOfferEligibilityCalculator: WinBackOfferEligibilityCalculatorType?,
                      eventsManager: EventsManagerType?,
                      webPurchaseRedemptionHelper: WebPurchaseRedemptionHelperType,
+                     checkpointResolver: CheckpointWorkflowResolver = DisabledCheckpointWorkflowResolver(),
+                     purchaseParamsValidator: PurchaseParamsValidator? = nil,
                      dateProvider: DateProvider = DateProvider(),
                      notificationCenter: NotificationCenter = .default
     ) {
@@ -180,7 +189,10 @@ final class PurchasesOrchestrator {
             diagnosticsTracker: diagnosticsTracker,
             winBackOfferEligibilityCalculator: winBackOfferEligibilityCalculator,
             eventsManager: eventsManager,
+            storeKit2ProductPurchaser: storeKit2ProductPurchaser,
             webPurchaseRedemptionHelper: webPurchaseRedemptionHelper,
+            checkpointResolver: checkpointResolver,
+            purchaseParamsValidator: purchaseParamsValidator,
             dateProvider: dateProvider,
             notificationCenter: notificationCenter
         )
@@ -239,7 +251,10 @@ final class PurchasesOrchestrator {
          diagnosticsTracker: DiagnosticsTrackerType?,
          winBackOfferEligibilityCalculator: WinBackOfferEligibilityCalculatorType?,
          eventsManager: EventsManagerType?,
+         storeKit2ProductPurchaser: StoreKit2ProductPurchaserType,
          webPurchaseRedemptionHelper: WebPurchaseRedemptionHelperType,
+         checkpointResolver: CheckpointWorkflowResolver = DisabledCheckpointWorkflowResolver(),
+         purchaseParamsValidator: PurchaseParamsValidator? = nil,
          dateProvider: DateProvider = DateProvider(),
          notificationCenter: NotificationCenter = .default
     ) {
@@ -265,11 +280,58 @@ final class PurchasesOrchestrator {
         self._diagnosticsTracker = diagnosticsTracker
         self.winBackOfferEligibilityCalculator = winBackOfferEligibilityCalculator
         self.eventsManager = eventsManager
+        self.storeKit2ProductPurchaser = storeKit2ProductPurchaser
         self.webPurchaseRedemptionHelper = webPurchaseRedemptionHelper
+        self.checkpointResolver = checkpointResolver
+        self.purchaseParamsValidator = purchaseParamsValidator ?? PurchaseParamsValidator(systemInfo: systemInfo)
         self.dateProvider = dateProvider
         self.notificationCenter = notificationCenter
 
         Logger.verbose(Strings.purchase.purchases_orchestrator_init(self))
+    }
+
+    func getOrCreateCheckpointsManager<Manager: AnyObject>(
+        _ create: () -> Manager
+    ) -> Manager {
+        return self.checkpointsManager.modify { storedManager in
+            if let existingManager = storedManager as? Manager {
+                return existingManager
+            }
+
+            let newManager = create()
+            storedManager = newManager
+            return newManager
+        }
+    }
+
+    func resolveCheckpoint(
+        identifier: String,
+        params: CheckpointParams
+    ) async throws -> CheckpointResolution {
+        // Dated before resolving, which awaits the network, and tracked after so the hit carries what it
+        // resolved to.
+        let date = self.dateProvider.now()
+        let identifier = identifier.lowercased()
+
+        let resolved = try await self.checkpointResolver.resolve(
+            identifier: identifier,
+            params: params
+        )
+
+        await self.trackCheckpointHit(identifier: identifier, date: date, resolved: resolved)
+
+        return resolved.resolution
+    }
+
+    private func trackCheckpointHit(identifier: String, date: Date, resolved: ResolvedCheckpoint) async {
+        guard #available(iOS 15.0, tvOS 15.0, macOS 12.0, watchOS 8.0, *),
+              let manager = self.eventsManager else { return }
+
+        await manager.track(
+            featureEvent: CheckpointEvent.hit(
+                .init(identifier: identifier, date: date, resolved: resolved)
+            )
+        )
     }
 
     deinit {
@@ -422,6 +484,16 @@ final class PurchasesOrchestrator {
     }
 
     func purchase(params: PurchaseParams, trackDiagnostics: Bool, completion: @escaping PurchaseCompletedBlock) {
+        do {
+            try self.purchaseParamsValidator.validate(purchaseParams: params)
+        } catch {
+            let publicError = ErrorUtils.purchasesError(withUntypedError: error).asPublicError
+            self.operationDispatcher.dispatchOnMainActor {
+                completion(nil, nil, publicError, false)
+            }
+            return
+        }
+
         var product = params.product
         if product == nil {
             product = params.package?.storeProduct
@@ -455,39 +527,32 @@ final class PurchasesOrchestrator {
 
         #endif
 
-        // Validate quantity if provided
-        if let quantity = params.quantity {
-            guard quantity >= 1 && quantity <= 10 else {
-                let errorMessage = Strings.purchase.invalid_quantity(quantity: quantity).description
-                let error = ErrorUtils.purchaseInvalidError(message: errorMessage)
-                self.operationDispatcher.dispatchOnMainActor {
-                    completion(nil, nil, error.asPublicError, false)
-                }
-                return
-            }
-        }
-
         purchase(product: product,
                  package: params.package,
                  promotionalOffer: params.promotionalOffer?.signedData,
                  winBackOffer: winBackOffer,
                  introductoryOfferEligibilityJWS: introductoryOfferEligibilityJWS,
                  promotionalOfferOptions: promotionalOfferOptions,
+                 presentationContext: params.presentationContext,
                  metadata: metadata,
                  quantity: params.quantity,
+                 seats: params.seats,
                  trackDiagnostics: trackDiagnostics,
                  completion: completion)
     }
 
+    // swiftlint:disable:next function_body_length
     func purchase(product: StoreProduct,
                   package: Package?,
                   promotionalOffer: PromotionalOffer.SignedData? = nil,
                   winBackOffer: WinBackOffer? = nil,
                   introductoryOfferEligibilityJWS: String? = nil,
                   promotionalOfferOptions: StoreKit2PromotionalOfferPurchaseOptions? = nil,
+                  presentationContext: PresentationContext? = nil,
                   metadata: [String: String]? = nil,
                   paywallEvent: PaywallEvent? = nil,
                   quantity: Int? = nil,
+                  seats: Int? = nil,
                   trackDiagnostics: Bool,
                   completion: @escaping PurchaseCompletedBlock) {
         Self.logPurchase(product: product, package: package, offer: promotionalOffer)
@@ -535,14 +600,24 @@ final class PurchasesOrchestrator {
                           introductoryOfferEligibilityJWS: introductoryOfferEligibilityJWS,
                           billingPlanType: billingPlanType,
                           promotionalOfferOptions: promotionalOfferOptions,
+                          presentationContext: presentationContext,
                           metadata: metadata,
                           paywallEvent: paywallEvent,
                           quantity: quantity,
+                          seats: seats,
                           completion: completionWithTracking)
         } else if let simulatedStoreProduct = product.testStoreProduct {
-            self.handlePurchase(simulatedStoreProduct: simulatedStoreProduct,
-                                metadata: metadata,
-                                completion: completionWithTracking)
+            let context = SimulatedStorePurchaseContext(
+                presentedOfferingContext: package?.presentedOfferingContext,
+                paywallEvent: paywallEvent,
+                metadata: metadata,
+                presentationContext: presentationContext
+            )
+            self.handlePurchase(
+                simulatedStoreProduct: simulatedStoreProduct,
+                context: context,
+                completion: completionWithTracking
+            )
         } else {
             fatalError("Unrecognized product: \(product)")
         }
@@ -564,6 +639,7 @@ final class PurchasesOrchestrator {
                       completion: completion)
     }
 
+    // swiftlint:disable function_body_length
     func purchase(sk1Product: SK1Product,
                   payment: SKMutablePayment,
                   package: Package?,
@@ -623,7 +699,8 @@ final class PurchasesOrchestrator {
                                                        winBackOfferApplied: false, // SK2 only
                                                        storeKitVersion: .storeKit1,
                                                        purchaseResult: nil, // SK2 only
-                                                       error: error)
+                                                       error: error,
+                                                       purchaseRetryReason: nil)
                 if cancelled || error != nil {
                     self.clearCachedPurchaseData(productIdentifier: productIdentifier)
                 }
@@ -661,9 +738,11 @@ final class PurchasesOrchestrator {
                   introductoryOfferEligibilityJWS: String?,
                   billingPlanType: BillingPlanType?,
                   promotionalOfferOptions: StoreKit2PromotionalOfferPurchaseOptions?,
+                  presentationContext: PresentationContext?,
                   metadata: [String: String]? = nil,
                   paywallEvent: PaywallEvent? = nil,
                   quantity: Int? = nil,
+                  seats: Int? = nil,
                   completion: @escaping PurchaseCompletedBlock) {
         _ = Task<Void, Never> {
             do {
@@ -677,7 +756,9 @@ final class PurchasesOrchestrator {
                     promotionalOfferOptions: promotionalOfferOptions,
                     metadata: metadata,
                     paywallEvent: paywallEvent,
-                    quantity: quantity
+                    quantity: quantity,
+                    seats: seats,
+                    presentationContext: presentationContext
                 )
 
                 if !result.userCancelled {
@@ -709,7 +790,6 @@ final class PurchasesOrchestrator {
     }
 
     @available(iOS 15.0, tvOS 15.0, watchOS 8.0, macOS 12.0, *)
-    // swiftlint:disable:next function_body_length cyclomatic_complexity
     func purchase(sk2Product: SK2Product,
                   package: Package?,
                   promotionalOffer: PromotionalOffer.SignedData? = nil,
@@ -719,7 +799,66 @@ final class PurchasesOrchestrator {
                   promotionalOfferOptions: StoreKit2PromotionalOfferPurchaseOptions?,
                   metadata: [String: String]? = nil,
                   paywallEvent: PaywallEvent? = nil,
-                  quantity: Int? = nil) async throws -> PurchaseResultData {
+                  quantity: Int? = nil,
+                  seats: Int? = nil,
+                  presentationContext: PresentationContext? = nil) async throws -> PurchaseResultData {
+        // Run the purchase + receipt post as a task that a concurrent queue-initiated receipt post for
+        // the same product can await, so the attributed purchase post reaches the backend first. The
+        // task only starts once registered, so a transaction reaching `Transaction.updates`
+        // mid-purchase always finds it.
+        let purchaseTask = DeferredTask {
+            try await self.performSK2Purchase(
+                sk2Product: sk2Product,
+                package: package,
+                promotionalOffer: promotionalOffer,
+                winBackOffer: winBackOffer,
+                introductoryOfferEligibilityJWS: introductoryOfferEligibilityJWS,
+                billingPlanType: billingPlanType,
+                promotionalOfferOptions: promotionalOfferOptions,
+                metadata: metadata,
+                paywallEvent: paywallEvent,
+                quantity: quantity,
+                seats: seats,
+                presentationContext: presentationContext
+            )
+        }
+
+        self.inFlightPurchasesByProductID.modify { $0[sk2Product.id] = purchaseTask }
+        defer {
+            self.inFlightPurchasesByProductID.modify { tasks in
+                // Only remove if it's still ours, so a newer concurrent purchase isn't evicted.
+                if tasks[sk2Product.id] === purchaseTask {
+                    tasks.removeValue(forKey: sk2Product.id)
+                }
+            }
+        }
+
+        purchaseTask.start()
+
+        return try await withTaskCancellationHandler {
+            try await purchaseTask.value
+        } onCancel: {
+            // The receipt post doesn't observe cancellation, so it still completes.
+            purchaseTask.cancel()
+        }
+    }
+
+    @available(iOS 15.0, tvOS 15.0, watchOS 8.0, macOS 12.0, *)
+    // swiftlint:disable:next function_body_length cyclomatic_complexity
+    private func performSK2Purchase(
+        sk2Product: SK2Product,
+        package: Package?,
+        promotionalOffer: PromotionalOffer.SignedData? = nil,
+        winBackOffer: Product.SubscriptionOffer? = nil,
+        introductoryOfferEligibilityJWS: String?,
+        billingPlanType: BillingPlanType?,
+        promotionalOfferOptions: StoreKit2PromotionalOfferPurchaseOptions?,
+        metadata: [String: String]? = nil,
+        paywallEvent: PaywallEvent? = nil,
+        quantity: Int? = nil,
+        seats: Int? = nil,
+        presentationContext: PresentationContext? = nil
+    ) async throws -> PurchaseResultData {
         let result: Product.PurchaseResult
         var options: Set<Product.PurchaseOption> = [.simulatesAskToBuyInSandbox(Purchases.simulatesAskToBuyInSandbox)]
 
@@ -734,6 +873,7 @@ final class PurchasesOrchestrator {
 
         let startTime = self.dateProvider.now()
         var winBackOfferApplied: Bool = false
+        var purchaseRetryReason: DiagnosticsEvent.PurchaseRetryReason?
 
         do {
             if let signedData = promotionalOffer {
@@ -768,6 +908,17 @@ final class PurchasesOrchestrator {
                 options.insert(.introductoryOfferEligibility(compactJWS: introductoryOfferEligibilityJWS))
                 #endif
             }
+
+            // .seats() was introduced with Xcode 27.3, which shipped with version 6.4.4
+            // of the Swift compiler. PurchaseParamsValidator rejects seats on earlier compilers.
+            #if compiler(>=6.4.4)
+            if let seats {
+                Logger.debug(
+                    Strings.storeKit.sk2_purchasing_added_seats(seats)
+                )
+                options.insert(.seats(seats))
+            }
+            #endif
 
             if let promotionalOfferOptions {
                 // iOS, tvOS, watchOS, visionOS, & macOS version availability
@@ -814,8 +965,40 @@ final class PurchasesOrchestrator {
             #endif
 
             let presentedOfferingContext = package?.presentedOfferingContext
-
-            result = try await self.purchase(sk2Product, options)
+            do {
+                result = try await self.storeKit2ProductPurchaser.purchase(
+                    product: sk2Product,
+                    options: options,
+                    presentationContext: presentationContext
+                )
+            } catch {
+                #if compiler(>=6.4) && !os(watchOS)
+                if #available(iOS 27.0,
+                              iOSApplicationExtension 27.0,
+                              macOS 27.0,
+                              macCatalyst 27.0,
+                              tvOS 27.0,
+                              visionOS 27.0,
+                              *),
+                   let storeKitError = error as? StoreKitError,
+                   case .invalidPresentationContext = storeKitError,
+                   presentationContext?.allowsDefaultPresentationFallback == true {
+                    // If the context derived from previously presented SDK UI is invalid for any reason,
+                    // defensively retry without an explicit context and let StoreKit discover one automatically.
+                    Logger.warn(StoreKitStrings.sk2_invalid_presentation_context_retrying_without_context)
+                    purchaseRetryReason = .presentationContextFallback
+                    result = try await self.storeKit2ProductPurchaser.purchase(
+                        product: sk2Product,
+                        options: options,
+                        presentationContext: nil
+                    )
+                } else {
+                    throw error
+                }
+                #else
+                throw error
+                #endif
+            }
 
             // The `purchase(sk2Product)` call can throw a `StoreKitError.userCancelled` error.
             // This detects if `Product.PurchaseResult.userCancelled` is true.
@@ -872,24 +1055,28 @@ final class PurchasesOrchestrator {
                                                    winBackOfferApplied: winBackOfferApplied,
                                                    storeKitVersion: .storeKit2,
                                                    purchaseResult: .init(purchaseResult: result),
-                                                   error: nil)
+                                                   error: nil,
+                                                   purchaseRetryReason: purchaseRetryReason)
             return (transaction, customerInfo, userCancelled)
         } catch {
             return try await self.handleSK2ProductPurchaseError(error,
                                                                 startTime: startTime,
                                                                 productId: sk2Product.id,
                                                                 promotionalOfferId: promotionalOffer?.identifier,
-                                                                winBackOfferApplied: winBackOfferApplied)
+                                                                winBackOfferApplied: winBackOfferApplied,
+                                                                purchaseRetryReason: purchaseRetryReason)
         }
     }
 
     @available(iOS 15.0, tvOS 15.0, watchOS 8.0, macOS 12.0, *)
+    // swiftlint:disable:next function_parameter_count
     private func handleSK2ProductPurchaseError(
         _ error: Error,
         startTime: Date,
         productId: String,
         promotionalOfferId: String?,
-        winBackOfferApplied: Bool
+        winBackOfferApplied: Bool,
+        purchaseRetryReason: DiagnosticsEvent.PurchaseRetryReason?
     ) async throws -> PurchaseResultData {
         if case StoreKitError.userCancelled = error {
             guard !self.systemInfo.dangerousSettings.customEntitlementComputation else {
@@ -903,7 +1090,8 @@ final class PurchasesOrchestrator {
                                                    winBackOfferApplied: winBackOfferApplied,
                                                    storeKitVersion: .storeKit2,
                                                    purchaseResult: .userCancelled,
-                                                   error: StoreKitError.userCancelled.asPublicError)
+                                                   error: StoreKitError.userCancelled.asPublicError,
+                                                   purchaseRetryReason: purchaseRetryReason)
 
             let customerInfo = try await self.customerInfoManager.customerInfo(appUserID: self.appUserID,
                                                                                fetchPolicy: .cachedOrFetched)
@@ -933,23 +1121,11 @@ final class PurchasesOrchestrator {
                                                    winBackOfferApplied: winBackOfferApplied,
                                                    storeKitVersion: .storeKit2,
                                                    purchaseResult: nil,
-                                                   error: purchasesError.asPublicError)
+                                                   error: purchasesError.asPublicError,
+                                                   purchaseRetryReason: purchaseRetryReason)
 
             throw purchasesError
         }
-    }
-
-    @available(iOS 15.0, tvOS 15.0, watchOS 8.0, macOS 12.0, *)
-    private func purchase(
-        _ product: SK2Product,
-        _ options: Set<Product.PurchaseOption>
-    ) async throws -> Product.PurchaseResult {
-        #if VISION_OS
-        return try await product.purchase(confirmIn: try self.systemInfo.currentWindowScene,
-                                          options: options)
-        #else
-        return try await product.purchase(options: options)
-        #endif
     }
 
     @available(iOS 15.0, tvOS 15.0, watchOS 8.0, macOS 12.0, *)
@@ -994,6 +1170,17 @@ final class PurchasesOrchestrator {
 
     func clearCachedPurchaseData(productIdentifier: String) {
         self.cachedPurchaseContextByProductID.modify { $0.removeValue(forKey: productIdentifier) }
+    }
+
+    /// Waits for an in-flight `purchase()`-initiated receipt post for the given product to finish, if any.
+    /// Used to order a queue-initiated receipt post after the attributed purchase post for the same product.
+    private func awaitInFlightPurchaseReceiptPostIfNeeded(productIdentifier: String) async {
+        guard let purchaseTask = self.inFlightPurchasesByProductID.value[productIdentifier] else {
+            return
+        }
+
+        Logger.debug(Strings.purchase.sk2_queue_receipt_post_waiting_for_purchase(productID: productIdentifier))
+        _ = await purchaseTask.result
     }
 
     func postEventsIfNeeded(delayed: Bool = false) {
@@ -1342,7 +1529,8 @@ private extension PurchasesOrchestrator {
                                            winBackOfferApplied: Bool,
                                            storeKitVersion: StoreKitVersion,
                                            purchaseResult: DiagnosticsEvent.PurchaseResult?,
-                                           error: PublicError?) {
+                                           error: PublicError?,
+                                           purchaseRetryReason: DiagnosticsEvent.PurchaseRetryReason?) {
         if #available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *),
         let diagnosticsTracker = self.diagnosticsTracker {
             let responseTime = self.dateProvider.now().timeIntervalSince(startTime)
@@ -1360,6 +1548,7 @@ private extension PurchasesOrchestrator {
                                                     promotionalOfferId: promotionalOfferId,
                                                     winBackOfferApplied: winBackOfferApplied,
                                                     purchaseResult: purchaseResult,
+                                                    purchaseRetryReason: purchaseRetryReason,
                                                     responseTime: responseTime)
         }
     }
@@ -1506,6 +1695,12 @@ extension PurchasesOrchestrator: StoreKit2TransactionListenerDelegate {
         // will safely return nil for non-matching transactions, making the misattribution case
         // extremely unlikely.
         let isKnownRenewal = transaction.reason == .renewal
+
+        // There's nothing to order a renewal behind, since it's never attributed.
+        if !isKnownRenewal {
+            await self.awaitInFlightPurchaseReceiptPostIfNeeded(productIdentifier: transaction.productIdentifier)
+        }
+
         let cached = isKnownRenewal ? nil : self.getAndRemoveCachedPurchaseContext(for: transaction)
         let offeringContext = cached?.offeringContext
         let paywall = cached?.paywallEvent
@@ -1526,11 +1721,12 @@ extension PurchasesOrchestrator: StoreKit2TransactionListenerDelegate {
         )
 
         let transaction = StoreTransaction.from(transaction: transaction)
+        let appUserID = self.appUserID
         let result: Result<CustomerInfo, BackendError> = await self.transactionPoster.handlePurchasedTransaction(
             transaction,
             data: transactionData,
             postReceiptSource: purchaseSource,
-            currentUserID: self.appUserID
+            currentUserID: appUserID
         )
 
         if case let .success(customerInfo) = result {
@@ -1538,7 +1734,7 @@ extension PurchasesOrchestrator: StoreKit2TransactionListenerDelegate {
             self.notificationCenter.post(name: .purchaseCompleted, object: purchaseData)
         }
 
-        self.handlePostReceiptResult(result, transactionData: transactionData)
+        self.handlePostReceiptResult(result, transactionData: transactionData, appUserID: appUserID)
 
         if let error = result.error {
             throw error
@@ -1782,6 +1978,7 @@ private extension PurchasesOrchestrator {
                     ) { result in
                         self.handlePostReceiptResult(result,
                                                      transactionData: transactionData,
+                                                     appUserID: currentAppUserID,
                                                      completion: completion)
                     }
                 }
@@ -1869,6 +2066,7 @@ private extension PurchasesOrchestrator {
 
                     self.handlePostReceiptResult(result,
                                                  transactionData: transactionData,
+                                                 appUserID: currentAppUserID,
                                                  completion: completion)
                 }
                 return
@@ -1893,24 +2091,28 @@ private extension PurchasesOrchestrator {
             ) { result in
                 self.handlePostReceiptResult(result,
                                              transactionData: transactionData,
+                                             appUserID: currentAppUserID,
                                              completion: completion)
             }
         }
     }
 
+    /// - Parameter appUserID: the app user ID the receipt was posted for. This must be captured before
+    /// the post starts, since the current user might have changed (e.g. `logIn`) by the time it completes.
     func handlePostReceiptResult(
         _ result: Result<CustomerInfo, BackendError>,
         transactionData: PurchasedTransactionData?,
+        appUserID: String,
         completion: (@Sendable (Result<CustomerInfo, PurchasesError>) -> Void)? = nil
     ) {
         if let customerInfo = try? result.get() {
-            self.customerInfoManager.cache(customerInfo: customerInfo, appUserID: self.appUserID)
+            self.customerInfoManager.cache(customerInfo: customerInfo, appUserID: appUserID)
         }
 
         self.attribution.markSyncedIfNeeded(
             subscriberAttributes: transactionData?.unsyncedAttributes,
             adServicesToken: transactionData?.aadAttributionToken,
-            appUserID: self.appUserID,
+            appUserID: appUserID,
             error: result.error
         )
 
@@ -1939,15 +2141,16 @@ private extension PurchasesOrchestrator {
             )
             let purchaseSource = self.purchaseSource(for: purchasedTransaction.productIdentifier,
                                                      restored: restored)
+            let appUserID = self.appUserID
 
             self.transactionPoster.handlePurchasedTransaction(
                 purchasedTransaction,
                 data: transactionData,
                 postReceiptSource: purchaseSource,
-                currentUserID: self.appUserID
+                currentUserID: appUserID
             ) { result in
 
-                self.handlePostReceiptResult(result, transactionData: transactionData)
+                self.handlePostReceiptResult(result, transactionData: transactionData, appUserID: appUserID)
 
                 if let completion = self.getAndRemovePurchaseCompletedCallback(forTransaction: purchasedTransaction) {
                     self.operationDispatcher.dispatchOnMainActor {
@@ -2133,23 +2336,43 @@ private extension PurchasesOrchestrator {
 
 // MARK: - Simulated Store Purchases
 
+private struct SimulatedStorePurchaseContext {
+
+    let presentedOfferingContext: PresentedOfferingContext?
+    let paywallEvent: PaywallEvent?
+    let metadata: [String: String]?
+    let presentationContext: PresentationContext?
+
+}
+
 private extension PurchasesOrchestrator {
 
-    func handlePurchase(simulatedStoreProduct: SimulatedStoreProduct,
-                        metadata: [String: String]?,
-                        completion: @escaping PurchaseCompletedBlock) {
+    func handlePurchase(
+        simulatedStoreProduct: SimulatedStoreProduct,
+        context: SimulatedStorePurchaseContext,
+        completion: @escaping PurchaseCompletedBlock
+    ) {
         if self.systemInfo.isSimulatedStoreAPIKey {
-            self.purchase(simulatedStoreProduct: simulatedStoreProduct, metadata: metadata, completion: completion)
+            self.purchase(
+                simulatedStoreProduct: simulatedStoreProduct,
+                context: context,
+                completion: completion
+            )
         } else {
             self.handleTestProductNotAvailableForPurchase(completion)
         }
     }
 
-    private func purchase(simulatedStoreProduct: SimulatedStoreProduct,
-                          metadata: [String: String]?,
-                          completion: @escaping PurchaseCompletedBlock) {
+    private func purchase(
+        simulatedStoreProduct: SimulatedStoreProduct,
+        context: SimulatedStorePurchaseContext,
+        completion: @escaping PurchaseCompletedBlock
+    ) {
         Task {
-            let result = await self.simulatedStorePurchaseHandler.purchase(product: simulatedStoreProduct)
+            let result = await self.simulatedStorePurchaseHandler.purchase(
+                product: simulatedStoreProduct,
+                presentationContext: context.presentationContext
+            )
             switch result {
             case .cancel:
                 let customerInfo = try? await self.customerInfoManager.customerInfo(appUserID: self.appUserID,
@@ -2159,7 +2382,11 @@ private extension PurchasesOrchestrator {
                 await completion(nil, nil, purchasesError.asPublicError, false)
             case .success(let transaction):
                 do {
-                    let customerInfo = try await self.handlePurchasedTransaction(transaction, .purchase, metadata)
+                    let customerInfo = try await self.handlePurchasedTransaction(
+                        transaction, .purchase, context.metadata,
+                        presentedOfferingContext: context.presentedOfferingContext,
+                        presentedPaywall: context.paywallEvent
+                    )
                     await completion(transaction, customerInfo, nil, false)
                 } catch {
                     let purchasesError = ErrorUtils.purchasesError(withUntypedError: error)
@@ -2296,15 +2523,16 @@ extension PurchasesOrchestrator {
         )
         let purchaseSource: PostReceiptSource = .init(isRestore: self.allowSharingAppStoreAccount,
                                                       initiationSource: initiationSource)
+        let appUserID = self.appUserID
 
         let result = await self.transactionPoster.handlePurchasedTransaction(
             transaction,
             data: transactionData,
             postReceiptSource: purchaseSource,
-            currentUserID: self.appUserID
+            currentUserID: appUserID
         )
 
-        self.handlePostReceiptResult(result, transactionData: transactionData)
+        self.handlePostReceiptResult(result, transactionData: transactionData, appUserID: appUserID)
 
         return try result
             .mapError(\.asPurchasesError)

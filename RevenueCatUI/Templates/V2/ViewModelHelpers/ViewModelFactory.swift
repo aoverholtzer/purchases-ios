@@ -29,6 +29,13 @@ class PurchaseButtonCollector {
 struct ViewModelFactory {
 
     let packageValidator = PackageValidator()
+    /// Sheet inventory also provides the initial selection when the page has no packages.
+    private(set) var sheetPackageValidator = PackageValidator()
+
+    /// Closed sheets supply the root selection when the page has no package components.
+    var rootSelectionValidator: PackageValidator {
+        self.packageValidator.packages.isEmpty ? self.sheetPackageValidator : self.packageValidator
+    }
 
     /// When true, all rule-based overrides are discarded globally across all components.
     /// Set when any component in the paywall contains unsupported conditions.
@@ -169,17 +176,21 @@ struct ViewModelFactory {
             )
 
             var sheetStackViewModel: StackComponentViewModel?
+            var sheetPackageValidator: PackageValidator?
 
             if case let .navigateTo(.sheet(sheet)) = component.action, let sheet {
+                let validator = PackageValidator()
+                sheetPackageValidator = validator
                 sheetStackViewModel = try toStackViewModel(
                     component: sheet.stack,
-                    packageValidator: packageValidator,
+                    packageValidator: validator,
                     purchaseButtonCollector: purchaseButtonCollector,
                     localizationProvider: localizationProvider,
                     uiConfigProvider: uiConfigProvider,
                     offering: offering,
                     colorScheme: colorScheme
                 )
+                validator.packageInfos.forEach { self.sheetPackageValidator.add($0) }
             }
 
             return .button(
@@ -189,11 +200,29 @@ struct ViewModelFactory {
                     offering: offering,
                     stackViewModel: stackViewModel,
                     sheetStackViewModel: sheetStackViewModel,
+                    sheetPackageValidator: sheetPackageValidator,
                     uiConfigProvider: uiConfigProvider,
                     discardRules: discardRules
                 )
             )
         case .package(let component):
+            // Recorded before the stack walk so a nested package lands after its parent, which is the
+            // document order selection uses.
+            if let package = offering.package(identifier: component.packageID) {
+                packageValidator.add(
+                    PackageValidator.PackageInfo(
+                        package: package,
+                        isSelectedByDefault: component.isSelectedByDefault,
+                        visibilityResolver: PackageVisibilityResolver(
+                            component: component,
+                            uiConfigProvider: uiConfigProvider,
+                            discardRules: discardRules
+                        ),
+                        promotionalOfferProductCode: component.applePromoOfferProductCode
+                    )
+                )
+            }
+
             // Specifically override the parent PurchaseButtonCollector so that
             // we can see if the package has a purchase button inside of it
             let packagePurchaseButtonCollector = PurchaseButtonCollector()
@@ -218,20 +247,6 @@ struct ViewModelFactory {
                 uiConfigProvider: uiConfigProvider,
                 discardRules: discardRules
             )
-
-            if let package = viewModel.package {
-                let packageInfo = PackageValidator.PackageInfo(
-                    package: package,
-                    isSelectedByDefault: viewModel.isSelectedByDefault,
-                    // Only the static `visible` flag is considered here; override-based visibility
-                    // is evaluated at render time and is not used for default package selection.
-                    // The paywall builder enforces that the default-selected package cannot be
-                    // statically hidden (`visible: false`), so this is safe.
-                    isStaticallyVisible: component.visible ?? true,
-                    promotionalOfferProductCode: viewModel.promotionalOfferProductCode
-                )
-                packageValidator.add(packageInfo)
-            }
 
             return .package(viewModel)
         case .purchaseButton(let component):
@@ -313,6 +328,7 @@ struct ViewModelFactory {
                 )
             )
         case .tabs(let component):
+            let firstControlPackageIndex = packageValidator.packageInfos.count
             let controlStackViewModel = try toStackViewModel(
                 component: component.control.stack,
                 packageValidator: packageValidator,
@@ -370,10 +386,21 @@ struct ViewModelFactory {
                 colorScheme: colorScheme
             )
 
+            // The synthetic stack renders the Tabs component's visibility rules. Its packages
+            // must use the same ancestor visibility, both in the control and in each tab.
+            packageValidator.addAncestorStack(
+                tabsStackComponent,
+                startingAt: firstControlPackageIndex,
+                discardRules: discardRules
+            )
+
             let tabViewModels: [TabViewModel] = try component.tabs.map { tab in
                 let tabPackageValidator = PackageValidator()
 
-                let stackViewModel = try toStackViewModel(
+                var tabFactory = self
+                let tabSheets = PackageValidator()
+                tabFactory.sheetPackageValidator = tabSheets
+                let stackViewModel = try tabFactory.toStackViewModel(
                     component: tab.stack,
                     packageValidator: tabPackageValidator,
                     purchaseButtonCollector: purchaseButtonCollector,
@@ -383,16 +410,26 @@ struct ViewModelFactory {
                     colorScheme: colorScheme
                 )
 
-                // Merging into entire paywall package validator
-                for packageInfo in tabPackageValidator.packageInfos {
-                    packageValidator.add(packageInfo)
-                }
+                tabPackageValidator.addAncestorStack(
+                    tabsStackComponent,
+                    startingAt: 0,
+                    discardRules: discardRules
+                )
 
+                let initiallySelected = tab.id == (component.defaultTabId ?? component.tabs.first?.id)
+                packageValidator.addTabPackages(from: tabPackageValidator, initiallySelected: initiallySelected)
+                self.sheetPackageValidator.addTabPackages(from: tabSheets, initiallySelected: initiallySelected)
+
+                // The root inventory is complete only after later siblings and the footer are built.
+                let pagePackages = self.packageValidator
                 return .init(
                     tab: tab,
                     stackViewModel: tabsStackViewModel.copy(withViewModels: [.stack(stackViewModel)]),
-                    defaultSelectedPackage: tabPackageValidator.defaultSelectedPackage,
-                    packages: tabPackageValidator.packages,
+                    resolvePackageValidator: {
+                        pagePackages.hasPageScopedPackages || tabPackageValidator.isValid
+                            ? tabPackageValidator
+                            : tabSheets
+                    },
                     uiConfigProvider: uiConfigProvider
                 )
             }
@@ -463,7 +500,7 @@ struct ViewModelFactory {
             )
         case .video(let component):
             return .video(
-                VideoComponentViewModel(
+                try VideoComponentViewModel(
                     localizationProvider: localizationProvider,
                     uiConfigProvider: uiConfigProvider,
                     component: component,
@@ -513,6 +550,14 @@ struct ViewModelFactory {
                     fallbackStackViewModel: fallbackStackViewModel
                 )
             )
+        case .webView(let component):
+            return .webView(
+                WebViewComponentViewModel(
+                    component: component,
+                    uiConfigProvider: uiConfigProvider,
+                    discardRules: discardRules
+                )
+            )
         case .fallbackHeader:
             // fallbackHeader is filtered out in toStackViewModel and should never reach here.
             assertionFailure("fallbackHeader should have been filtered before view model creation")
@@ -530,6 +575,7 @@ struct ViewModelFactory {
         offering: Offering,
         colorScheme: ColorScheme
     ) throws -> StackComponentViewModel {
+        let firstPackageIndex = packageValidator.packageInfos.count
         let viewModels = try component.components.filter {
             // fallback_header is injected by the dashboard for old SDK compatibility.
             // New SDKs render the header from PaywallComponentsConfig.header instead.
@@ -547,20 +593,37 @@ struct ViewModelFactory {
             )
         }
 
-        let badgeSource = component.badge
-            ?? component.overrides?.lazy.compactMap(\.properties.badge).first
-        let badgeViewModels = try badgeSource?.stack.components.map { component in
-            try self.toViewModel(
-                component: component,
-                packageValidator: packageValidator,
-                // Explicitly not looking for purchase button in badge
-                purchaseButtonCollector: nil,
-                offering: offering,
-                localizationProvider: localizationProvider,
-                uiConfigProvider: uiConfigProvider,
-                colorScheme: colorScheme
-            )
-        } ?? []
+        // Every badge the stack could present, so the one a rule presents has its own contents.
+        var badgeViewModels: [BadgeContents] = []
+
+        func appendBadge(_ badge: PaywallComponent.Badge?) throws {
+            guard let badge, !badgeViewModels.contains(where: { $0.badge === badge }) else { return }
+
+            badgeViewModels.append(BadgeContents(
+                badge: badge,
+                viewModels: try badge.stack.components.map { component in
+                    try self.toViewModel(
+                        component: component,
+                        packageValidator: packageValidator,
+                        // Explicitly not looking for purchase button in badge
+                        purchaseButtonCollector: nil,
+                        offering: offering,
+                        localizationProvider: localizationProvider,
+                        uiConfigProvider: uiConfigProvider,
+                        colorScheme: colorScheme
+                    )
+                }
+            ))
+        }
+
+        try appendBadge(component.badge)
+        for override in component.overrides ?? [] {
+            try appendBadge(override.properties.badge)
+        }
+
+        packageValidator.addAncestorStack(
+            component, startingAt: firstPackageIndex, discardRules: self.discardRules
+        )
 
         return StackComponentViewModel(
             component: component,
@@ -572,10 +635,11 @@ struct ViewModelFactory {
     }
 
     /// Matches the dashboard approach: drill through nested stacks only to find the first
-    /// non-stack component, and check if it's a full-width image or video.
+    /// non-stack component, and check if it's a full-width image, video, or web view.
     enum FirstMediaType {
         case image
         case video
+        case webView
     }
 
     private func findFirstFullWidthMedia(
@@ -583,9 +647,11 @@ struct ViewModelFactory {
     ) -> FirstMediaType? {
         switch component {
         case .image(let image):
-            return image.size.width == .fill ? .image : nil
+            return image.size.width.isFill ? .image : nil
         case .video(let video):
-            return video.size.width == .fill ? .video : nil
+            return video.size.width.isFill ? .video : nil
+        case .webView(let webView):
+            return webView.size.width.isFill ? .webView : nil
         case .stack(let stack):
             guard let first = stack.components.first(where: {
                 if case .fallbackHeader = $0 { return false }

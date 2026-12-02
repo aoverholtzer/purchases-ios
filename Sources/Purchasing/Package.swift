@@ -46,6 +46,16 @@ import Foundation
     /// The targeting rule this ``Package`` was obtained from.
     @objc public let targetingContext: TargetingContext?
 
+    /// The checkpoint that presented the flow containing this ``Package``.
+    @_spi(Internal) public let checkpointIdentifier: String?
+
+    /// The trace id of the checkpoint hit that presented this ``Package``.
+    @_spi(Internal) public let traceID: String?
+
+    let workflowId: String?
+    let stepId: String?
+    let blobRef: String?
+
     /// Initialize a ``PresentedOfferingContext``.
     @objc
     public init(
@@ -56,7 +66,59 @@ import Foundation
         self.offeringIdentifier = offeringIdentifier
         self.placementIdentifier = placementIdentifier
         self.targetingContext = targetingContext
+        self.checkpointIdentifier = nil
+        self.traceID = nil
+        self.workflowId = nil
+        self.stepId = nil
+        self.blobRef = nil
         super.init()
+    }
+
+    private init(
+        offeringIdentifier: String,
+        placementIdentifier: String?,
+        targetingContext: TargetingContext?,
+        checkpointIdentifier: String?,
+        traceID: String?,
+        workflowId: String?,
+        stepId: String?,
+        blobRef: String?
+    ) {
+        self.offeringIdentifier = offeringIdentifier
+        self.placementIdentifier = placementIdentifier
+        self.targetingContext = targetingContext
+        self.checkpointIdentifier = checkpointIdentifier
+        self.traceID = traceID
+        self.workflowId = workflowId
+        self.stepId = stepId
+        self.blobRef = blobRef
+        super.init()
+    }
+
+    func withCheckpointIdentifier(_ checkpointIdentifier: String?, traceID: String?) -> PresentedOfferingContext {
+        return PresentedOfferingContext(
+            offeringIdentifier: self.offeringIdentifier,
+            placementIdentifier: self.placementIdentifier,
+            targetingContext: self.targetingContext,
+            checkpointIdentifier: checkpointIdentifier,
+            traceID: traceID,
+            workflowId: self.workflowId,
+            stepId: self.stepId,
+            blobRef: self.blobRef
+        )
+    }
+
+    func withWorkflowContext(workflowId: String?, stepId: String?, blobRef: String?) -> PresentedOfferingContext {
+        return PresentedOfferingContext(
+            offeringIdentifier: self.offeringIdentifier,
+            placementIdentifier: self.placementIdentifier,
+            targetingContext: self.targetingContext,
+            checkpointIdentifier: self.checkpointIdentifier,
+            traceID: self.traceID,
+            workflowId: workflowId,
+            stepId: stepId,
+            blobRef: blobRef
+        )
     }
 
     /// Initialize a ``PresentedOfferingContext``.
@@ -188,7 +250,7 @@ import Foundation
     }
 
     /**
-     * - Parameter string: A string that maps to a enumeration value of type ``PackageType``
+     * - Parameter string: A string that maps to an enumeration value of type ``PackageType``
      * - Returns: a ``PackageType`` for the given string.
      */
     static func packageType(from string: String) -> PackageType {

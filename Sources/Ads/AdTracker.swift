@@ -13,6 +13,7 @@
 
 import Foundation
 
+// Ad tracking APIs are intentionally Swift-only.
 /**
  Tracks ad-related events to RevenueCat.
 
@@ -52,15 +53,37 @@ import Foundation
  ))
  ```
  */
-@_spi(Experimental) @available(iOS 15.0, tvOS 15.0, macOS 12.0, watchOS 8.0, *)
-@objc(RCAdTracker)
+@available(iOS 15.0, tvOS 15.0, macOS 12.0, watchOS 8.0, *)
 public final class AdTracker: NSObject {
 
     private let eventsManager: EventsManagerType?
+    private let enabled: Atomic<Bool>
+    private let clock: ClockType
+    private let operationDispatcher: OperationDispatcher
 
-    internal init(eventsManager: EventsManagerType?) {
+    init(
+        eventsManager: EventsManagerType?,
+        enabled: Bool,
+        clock: ClockType = Clock.default,
+        operationDispatcher: OperationDispatcher = .default
+    ) {
         self.eventsManager = eventsManager
+        self.enabled = .init(enabled)
+        self.clock = clock
+        self.operationDispatcher = operationDispatcher
         super.init()
+    }
+
+    /// Whether recording new RevenueCat ad events is enabled for this SDK instance.
+    ///
+    /// Events tracked while disabled are ignored. Events recorded before disabling are still sent.
+    ///
+    /// This setting persists across login and logout, but not app launches.
+    /// Set the initial value at configure time with ``Configuration/Builder/with(adTrackingEnabled:)``.
+    /// Purchases and ad presentation are unaffected.
+    public var isEnabled: Bool {
+        get { self.enabled.value }
+        set { self.enabled.value = newValue }
     }
 
     /**
@@ -82,16 +105,57 @@ public final class AdTracker: NSObject {
      ))
      ```
      */
-    @_spi(Experimental) @objc public func trackAdFailedToLoad(_ data: AdFailedToLoad) {
+    public func trackAdFailedToLoad(_ data: AdFailedToLoad) {
         self.trackAdFailedToLoad(data, captureMethod: .manual)
     }
 
     /// Adapter entry point that stamps the event's `capture_method`.
     @_spi(Internal) public func trackAdFailedToLoad(_ data: AdFailedToLoad, captureMethod: AdEventCaptureMethod) {
-        Task {
-            let event = AdEvent.failedToLoad(.init(captureMethod: captureMethod), data)
-            await self.eventsManager?.track(adEvent: event)
-        }
+        self.track(AdEvent.failedToLoad(.init(date: self.clock.now, captureMethod: captureMethod), data))
+    }
+
+    /**
+     Tracks when the app prompts the user to watch a rewarded ad.
+
+     Call this method when your UI presents a rewarded ad prompt, such as a "Watch an ad to earn coins" button.
+     This event is rewarded-only and manual-only: official RevenueCat adapters never emit it,
+     because only the app knows when the prompt is presented.
+
+     - Parameter data: The rewarded ad prompt shown event data
+
+     ## Example:
+     ```swift
+     Purchases.shared.adTracker.trackRewardedAdPromptShown(.init(
+         mediatorName: .appLovin,
+         placement: "home_screen",
+         adUnitId: "ca-app-pub-123"
+     ))
+     ```
+     */
+    public func trackRewardedAdPromptShown(_ data: AdRewardPromptShown) {
+        self.track(AdEvent.rewardedAdPromptShown(.init(date: self.clock.now, captureMethod: .manual), data))
+    }
+
+    /**
+     Tracks when the user accepts a rewarded ad prompt.
+
+     Call this method when the user accepts a rewarded ad prompt, such as tapping a "Watch an ad to earn coins" button.
+     This event is rewarded-only and manual-only: official RevenueCat adapters never emit it,
+     because only the app knows when the prompt is accepted.
+
+     - Parameter data: The rewarded ad prompt accepted event data
+
+     ## Example:
+     ```swift
+     Purchases.shared.adTracker.trackRewardedAdPromptAccepted(.init(
+         mediatorName: .appLovin,
+         placement: "home_screen",
+         adUnitId: "ca-app-pub-123"
+     ))
+     ```
+     */
+    public func trackRewardedAdPromptAccepted(_ data: AdRewardPromptAccepted) {
+        self.track(AdEvent.rewardedAdPromptAccepted(.init(date: self.clock.now, captureMethod: .manual), data))
     }
 
     /**
@@ -113,16 +177,13 @@ public final class AdTracker: NSObject {
      ))
      ```
      */
-    @_spi(Experimental) @objc public func trackAdLoaded(_ data: AdLoaded) {
+    public func trackAdLoaded(_ data: AdLoaded) {
         self.trackAdLoaded(data, captureMethod: .manual)
     }
 
     /// Adapter entry point that stamps the event's `capture_method`.
     @_spi(Internal) public func trackAdLoaded(_ data: AdLoaded, captureMethod: AdEventCaptureMethod) {
-        Task {
-            let event = AdEvent.loaded(.init(captureMethod: captureMethod), data)
-            await self.eventsManager?.track(adEvent: event)
-        }
+        self.track(AdEvent.loaded(.init(date: self.clock.now, captureMethod: captureMethod), data))
     }
 
     /**
@@ -144,16 +205,13 @@ public final class AdTracker: NSObject {
      ))
      ```
      */
-    @_spi(Experimental) @objc public func trackAdDisplayed(_ data: AdDisplayed) {
+    public func trackAdDisplayed(_ data: AdDisplayed) {
         self.trackAdDisplayed(data, captureMethod: .manual)
     }
 
     /// Adapter entry point that stamps the event's `capture_method`.
     @_spi(Internal) public func trackAdDisplayed(_ data: AdDisplayed, captureMethod: AdEventCaptureMethod) {
-        Task {
-            let event = AdEvent.displayed(.init(captureMethod: captureMethod), data)
-            await self.eventsManager?.track(adEvent: event)
-        }
+        self.track(AdEvent.displayed(.init(date: self.clock.now, captureMethod: captureMethod), data))
     }
 
     /**
@@ -174,16 +232,13 @@ public final class AdTracker: NSObject {
      ))
      ```
      */
-    @_spi(Experimental) @objc public func trackAdOpened(_ data: AdOpened) {
+    public func trackAdOpened(_ data: AdOpened) {
         self.trackAdOpened(data, captureMethod: .manual)
     }
 
     /// Adapter entry point that stamps the event's `capture_method`.
     @_spi(Internal) public func trackAdOpened(_ data: AdOpened, captureMethod: AdEventCaptureMethod) {
-        Task {
-            let event = AdEvent.opened(.init(captureMethod: captureMethod), data)
-            await self.eventsManager?.track(adEvent: event)
-        }
+        self.track(AdEvent.opened(.init(date: self.clock.now, captureMethod: captureMethod), data))
     }
 
     /**
@@ -208,16 +263,38 @@ public final class AdTracker: NSObject {
      ))
      ```
      */
-    @_spi(Experimental) @objc public func trackAdRevenue(_ data: AdRevenue) {
+    public func trackAdRevenue(_ data: AdRevenue) {
         self.trackAdRevenue(data, captureMethod: .manual)
     }
 
     /// Adapter entry point that stamps the event's `capture_method`.
     @_spi(Internal) public func trackAdRevenue(_ data: AdRevenue, captureMethod: AdEventCaptureMethod) {
-        Task {
-            let event = AdEvent.revenue(.init(captureMethod: captureMethod), data)
-            await self.eventsManager?.track(adEvent: event)
-        }
+        self.track(AdEvent.revenue(.init(date: self.clock.now, captureMethod: captureMethod), data))
+    }
+
+    /**
+     Tracks when an ad SDK reports that the user earned a reward.
+
+     Use this method for manual rewarded ad integrations that don't use RevenueCat reward verification.
+     If you use RevenueCat reward verification, the SDK tracks this event automatically when
+     ``Purchases/pollRewardVerification(clientTransactionID:trackingMetadata:)`` starts.
+
+     - Parameter data: The earned reward event data
+
+     ## Example:
+     ```swift
+     Purchases.shared.adTracker.trackAdRewardEarnedUnverified(.init(
+         networkName: "AdMob",
+         mediatorName: .adMob,
+         adFormat: .rewarded,
+         placement: "home_screen",
+         adUnitId: "ca-app-pub-123",
+         impressionId: "impression-456"
+     ))
+     ```
+     */
+    public func trackAdRewardEarnedUnverified(_ data: AdRewardEarnedUnverified) {
+        self.trackAdRewardEarnedUnverified(data, captureMethod: .manual)
     }
 
     /**
@@ -227,10 +304,7 @@ public final class AdTracker: NSObject {
      */
     @_spi(Internal) public func trackAdRewardEarnedUnverified(_ data: AdRewardEarnedUnverified,
                                                               captureMethod: AdEventCaptureMethod) {
-        Task {
-            let event = AdEvent.rewardEarnedUnverified(.init(captureMethod: captureMethod), data)
-            await self.eventsManager?.track(adEvent: event)
-        }
+        self.track(AdEvent.rewardEarnedUnverified(.init(date: self.clock.now, captureMethod: captureMethod), data))
     }
 
     /**
@@ -240,10 +314,7 @@ public final class AdTracker: NSObject {
      */
     @_spi(Internal) public func trackAdRewardVerified(_ data: AdRewardVerified,
                                                       captureMethod: AdEventCaptureMethod) {
-        Task {
-            let event = AdEvent.rewardVerified(.init(captureMethod: captureMethod), data)
-            await self.eventsManager?.track(adEvent: event)
-        }
+        self.track(AdEvent.rewardVerified(.init(date: self.clock.now, captureMethod: captureMethod), data))
     }
 
     /**
@@ -253,9 +324,35 @@ public final class AdTracker: NSObject {
      */
     @_spi(Internal) public func trackAdRewardFailedToVerify(_ data: AdRewardFailedToVerify,
                                                             captureMethod: AdEventCaptureMethod) {
-        Task {
-            let event = AdEvent.rewardFailedToVerify(.init(captureMethod: captureMethod), data)
-            await self.eventsManager?.track(adEvent: event)
+        self.track(AdEvent.rewardFailedToVerify(.init(date: self.clock.now, captureMethod: captureMethod), data))
+    }
+
+    /**
+     Tracks a single reward grant resulting from successful server-side verification.
+
+     - Parameter data: The reward-granted event data
+     */
+    @_spi(Internal) public func trackAdRewardGranted(_ data: AdRewardGranted,
+                                                     captureMethod: AdEventCaptureMethod) {
+        self.track(AdEvent.rewardGranted(.init(date: self.clock.now, captureMethod: captureMethod), data))
+    }
+
+}
+
+@available(iOS 15.0, tvOS 15.0, macOS 12.0, watchOS 8.0, *)
+private extension AdTracker {
+
+    func track(_ event: AdEvent) {
+        guard self.isEnabled else {
+            Logger.verbose(EventsManagerStrings.ad_event_recording_disabled)
+            return
+        }
+        guard let eventsManager = self.eventsManager else {
+            Logger.warn(EventsManagerStrings.ad_event_tracking_disabled)
+            return
+        }
+        self.operationDispatcher.dispatchOnWorkerThread(priority: Task.currentPriority) {
+            await eventsManager.track(adEvent: event)
         }
     }
 

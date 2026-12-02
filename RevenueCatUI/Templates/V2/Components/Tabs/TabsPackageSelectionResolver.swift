@@ -29,11 +29,13 @@ enum TabsPackageSelectionResolver {
         let tabUpdate: PackageContextUpdate?
     }
 
+    // swiftlint:disable:next function_parameter_count
     static func resolveTabSwitch(
         parentOwnedPackage: Package?,
         parentOwnedVariableContext: PackageContext.VariableContext,
         parentCurrentVariableContext: PackageContext.VariableContext,
         tabPackages: [Package],
+        rememberedPackage: Package?,
         tabDefaultPackage: Package?
     ) -> UpdatePlan {
         if tabPackages.isEmpty {
@@ -48,6 +50,18 @@ enum TabsPackageSelectionResolver {
 
         let tabPackageIdentifiers = Set(tabPackages.map(\.identifier))
 
+        if let rememberedPackage,
+           tabPackageIdentifiers.contains(rememberedPackage.identifier) {
+            let update = PackageContextUpdate(
+                package: rememberedPackage,
+                variableContext: .init(
+                    packages: tabPackages,
+                    showZeroDecimalPlacePrices: parentCurrentVariableContext.showZeroDecimalPlacePrices
+                )
+            )
+            return .init(parentUpdate: update, tabUpdate: update)
+        }
+
         if let parentPackage = parentOwnedPackage,
            tabPackageIdentifiers.contains(parentPackage.identifier) {
             let tabVariableContext = PackageContext.VariableContext(
@@ -61,7 +75,9 @@ enum TabsPackageSelectionResolver {
             return .init(parentUpdate: update, tabUpdate: update)
         }
 
-        guard let defaultPackage = tabDefaultPackage else {
+        // Never select a package the tab doesn't offer: it would leave every row unselected.
+        guard let defaultPackage = tabDefaultPackage,
+              tabPackageIdentifiers.contains(defaultPackage.identifier) else {
             return .init(parentUpdate: nil, tabUpdate: nil)
         }
 

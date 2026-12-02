@@ -22,6 +22,21 @@ import XCTest
 @MainActor
 class PaywallEventTrackerTests: TestCase {
 
+    func testDispatcherPreservesSubmissionOrderWhenWorkSuspends() async {
+        let dispatcher = PaywallEventTrackerTestDispatcher.value
+        let completed: Atomic<[Int]> = .init([])
+
+        dispatcher {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            completed.modify { $0.append(1) }
+        }
+        dispatcher {
+            completed.modify { $0.append(2) }
+        }
+
+        await expect(completed.value).toEventually(equal([1, 2]), timeout: .seconds(2))
+    }
+
     func testTrackPaywallCloseDeduplicatesWithinSession() async throws {
         let (tracker, trackedEvents) = Self.makeTracker()
         let sessionID = Self.eventData.sessionIdentifier
@@ -109,6 +124,169 @@ class PaywallEventTrackerTests: TestCase {
         await mapped.track(workflowEvent: event)
 
         expect(trackedWorkflowEvents.value) == [event]
+    }
+
+    func testFlowEventsMirrorTrackedImpressionAndDeduplicatedClose() async throws {
+        let (tracker, _) = Self.makeTracker()
+        let received: Atomic<[FlowEvent]> = .init([])
+        let notifier = FlowEventNotifier { event in received.modify { $0.append(event) } }
+        var eventData = Self.makeEventData()
+        eventData.workflowId = "wf_1"
+        eventData.stepId = "step_1"
+        eventData.traceId = "trace_1"
+
+        tracker.trackPaywallImpression(eventData, flowEventNotifier: notifier)
+        tracker.track(.cancel(.init(), eventData), flowEventNotifier: notifier)
+        tracker.trackPaywallClose(sessionID: eventData.sessionIdentifier, flowEventNotifier: notifier)
+        tracker.trackPaywallClose(sessionID: eventData.sessionIdentifier, flowEventNotifier: notifier)
+
+        await expect(received.value.map { $0.property(for: FlowEvent.Keys.eventType) })
+            .toEventually(equal([FlowEvent.EventTypes.paywallImpression, FlowEvent.EventTypes.paywallClose]),
+                          timeout: .seconds(2))
+        let impression = try XCTUnwrap(received.value.first)
+        let expectedKeys: Set<String> = [
+            "event_type", "timestamp", "locale", "offering_id", "paywall_revision", "session_id",
+            "display_mode", "dark_mode", "flow_id", "step_id", "trace_id"
+        ]
+        expect(Set(impression.rawProperties.keys)) == expectedKeys
+            .union(eventData.paywallIdentifier == nil ? [] : ["paywall_id"])
+        expect(impression.property(for: FlowEvent.Keys.sessionId)) == eventData.sessionIdentifier.uuidString
+        expect(impression.property(for: FlowEvent.Keys.offeringId)) == eventData.offeringIdentifier
+        expect(impression.property(for: FlowEvent.Keys.flowId)) == "wf_1"
+        expect(impression.property(for: FlowEvent.Keys.stepId)) == "step_1"
+        expect(impression.property(for: FlowEvent.Keys.traceId)) == "trace_1"
+    }
+
+    func testPaywallCallbacksKeepNamesWithTheirSessionAndLeaveAnalyticsUnchanged() async {
+        let (tracker, trackedEvents) = Self.makeTracker()
+        let received: Atomic<[FlowEvent]> = .init([])
+        let notifier = FlowEventNotifier { event in received.modify { $0.append(event) } }
+        let workflowPaywall = Self.makeEventData()
+        let standalonePaywall = Self.makeEventData()
+        let names = FlowEvent.PaywallNames(flowName: "Onboarding", screenName: "Offer")
+
+        tracker.trackPaywallImpression(workflowPaywall, flowEventNotifier: notifier, flowEventNames: names)
+        tracker.trackPaywallImpression(standalonePaywall, flowEventNotifier: notifier)
+        tracker.trackPaywallClose(sessionID: workflowPaywall.sessionIdentifier, flowEventNotifier: notifier)
+        tracker.trackPaywallClose(sessionID: standalonePaywall.sessionIdentifier, flowEventNotifier: notifier)
+
+        await expect(received.value).toEventually(haveCount(4), timeout: .seconds(2))
+        let workflowCallbacks = received.value.filter {
+            $0.property(for: FlowEvent.Keys.sessionId) == workflowPaywall.sessionIdentifier.uuidString
+        }
+        let standaloneCallbacks = received.value.filter {
+            $0.property(for: FlowEvent.Keys.sessionId) == standalonePaywall.sessionIdentifier.uuidString
+        }
+        let expectedTypes = [FlowEvent.EventTypes.paywallImpression, FlowEvent.EventTypes.paywallClose]
+
+        expect(workflowCallbacks.compactMap { $0.property(for: FlowEvent.Keys.eventType) }) == expectedTypes
+        expect(workflowCallbacks.compactMap { $0.property(for: FlowEvent.Keys.flowName) }) == [
+            "Onboarding", "Onboarding"
+        ]
+        expect(workflowCallbacks.compactMap { $0.property(for: FlowEvent.Keys.screenName) }) == ["Offer", "Offer"]
+        expect(standaloneCallbacks.compactMap { $0.property(for: FlowEvent.Keys.eventType) }) == expectedTypes
+        expect(standaloneCallbacks.compactMap { $0.property(for: FlowEvent.Keys.flowName) }).to(beEmpty())
+        expect(standaloneCallbacks.compactMap { $0.property(for: FlowEvent.Keys.screenName) }).to(beEmpty())
+
+        await expect(trackedEvents.value).toEventually(haveCount(4), timeout: .seconds(2))
+        let analyticsPayloads = trackedEvents.value.map { $0.paywallMap() }
+        expect(analyticsPayloads.compactMap { $0["type"] as? String }) == [
+            "paywall_impression", "paywall_impression", "paywall_close", "paywall_close"
+        ]
+        expect(analyticsPayloads.allSatisfy { $0["flow_name"] == nil && $0["screen_name"] == nil }) == true
+    }
+
+    func testReplacingAnImpressionClosesItWithItsOriginalNames() async {
+        let (tracker, _) = Self.makeTracker()
+        let received: Atomic<[FlowEvent]> = .init([])
+        let notifier = FlowEventNotifier { event in received.modify { $0.append(event) } }
+        let eventData = Self.makeEventData()
+
+        tracker.trackPaywallImpression(
+            eventData,
+            flowEventNotifier: notifier,
+            flowEventNames: .init(flowName: "Onboarding", screenName: "First offer")
+        )
+        tracker.trackPaywallImpression(
+            eventData,
+            flowEventNotifier: notifier,
+            flowEventNames: .init(flowName: "Onboarding", screenName: nil)
+        )
+        tracker.trackPaywallClose(sessionID: eventData.sessionIdentifier, flowEventNotifier: notifier)
+
+        await expect(received.value).toEventually(haveCount(4), timeout: .seconds(2))
+        expect(received.value.compactMap { $0.property(for: FlowEvent.Keys.eventType) }) == [
+            FlowEvent.EventTypes.paywallImpression, FlowEvent.EventTypes.paywallClose,
+            FlowEvent.EventTypes.paywallImpression, FlowEvent.EventTypes.paywallClose
+        ]
+        expect(received.value.map { $0.property(for: FlowEvent.Keys.screenName) }) == [
+            "First offer", "First offer", nil, nil
+        ]
+    }
+
+    func testFlowEventsMirrorTrackedWorkflowEventsWithFlowNaming() async throws {
+        let (tracker, _) = Self.makeTracker()
+        let received: Atomic<[FlowEvent]> = .init([])
+        let notifier = FlowEventNotifier { event in received.modify { $0.append(event) } }
+
+        tracker.track(WorkflowEvent.stepStarted(.init(), .init(
+            workflowId: "wf_1",
+            stepId: "step_2",
+            localeIdentifier: "en_US",
+            traceId: "trace_1",
+            workflowName: "Onboarding",
+            stepType: "screen",
+            screenType: ["paywall"],
+            screenName: "Offer",
+            fromStepId: "step_1",
+            entryReason: "forward",
+            isFirstStep: false,
+            isLastStep: true,
+            workflowBlobRef: "blob",
+            fallbackOriginalStepId: "step_0",
+            experiment: .init(experimentId: "exp_1", experimentVariant: "b")
+        )), flowEventNotifier: notifier)
+        tracker.track(WorkflowEvent.stepCompleted(.init(), .init(workflowId: "wf_1", stepId: "step_2")),
+                      flowEventNotifier: notifier)
+        tracker.track(WorkflowEvent.close(.init(), .init(workflowId: "wf_1", stepId: "step_2")),
+                      flowEventNotifier: notifier)
+
+        await expect(received.value.map { $0.property(for: FlowEvent.Keys.eventType) })
+            .toEventually(equal([
+                FlowEvent.EventTypes.flowStepStarted,
+                FlowEvent.EventTypes.flowStepCompleted,
+                FlowEvent.EventTypes.flowClose
+            ]), timeout: .seconds(2))
+        let started = try XCTUnwrap(received.value.first)
+        expect(Set(started.rawProperties.keys)) == [
+            "event_type", "timestamp", "flow_id", "flow_name", "step_id", "locale", "trace_id", "step_type",
+            "screen_type", "screen_name", "from_step_id", "entry_reason", "is_first_step", "is_last_step",
+            "experiment_id", "experiment_variant"
+        ]
+        expect(started.property(for: FlowEvent.Keys.screenType)) == ["paywall"]
+        expect(started.property(for: FlowEvent.Keys.entryReason)) == "forward"
+        expect(started.property(for: FlowEvent.Keys.isLastStep)) == true
+        expect(received.value[1].rawProperties.keys).toNot(contain("to_step_id", "screen_type"))
+    }
+
+    func testFlowEventsReachOnlyTheHandlerOfThePurchaseHandlerThatTrackedThem() async {
+        let (tracker, _) = Self.makeTracker()
+        let firstHandler = Self.makePurchaseHandler(sharing: tracker)
+        let secondHandler = Self.makePurchaseHandler(sharing: tracker)
+        let first: Atomic<[String]> = .init([])
+        let second: Atomic<[String]> = .init([])
+        firstHandler.setFlowEventNotifier(.init { event in
+            first.modify { $0.append(event.property(for: FlowEvent.Keys.stepId) ?? "") }
+        })
+        secondHandler.setFlowEventNotifier(.init { event in
+            second.modify { $0.append(event.property(for: FlowEvent.Keys.stepId) ?? "") }
+        })
+
+        firstHandler.track(WorkflowEvent.stepStarted(.init(), .init(workflowId: "wf_1", stepId: "first")))
+        secondHandler.track(WorkflowEvent.stepStarted(.init(), .init(workflowId: "wf_2", stepId: "second")))
+
+        await expect(first.value).toEventually(equal(["first"]), timeout: .seconds(2))
+        await expect(second.value).toEventually(equal(["second"]), timeout: .seconds(2))
     }
 
     func testTrackExitOfferDoesNotPreventTrackPaywallClose() async throws {
@@ -204,14 +382,14 @@ class PaywallEventTrackerTests: TestCase {
         expect(tracker.trackComponentInteraction(
             .init(componentType: .tab, componentName: nil, componentValue: "a"),
             sessionID: sessionID
-        )) == false
+        )) == nil
 
         tracker.trackPaywallImpression(Self.eventData)
 
         expect(tracker.trackComponentInteraction(
             .init(componentType: .tab, componentName: "n", componentValue: "id1"),
             sessionID: sessionID
-        )) == true
+        )) != nil
 
         await expect(trackedEvents.value).toEventually(haveCount(2), timeout: .seconds(2))
 
@@ -243,7 +421,7 @@ class PaywallEventTrackerTests: TestCase {
             componentName: nil,
             componentValue: "navigate_to_url",
             componentURL: linkURL
-        ), sessionID: sessionID)) == true
+        ), sessionID: sessionID)) != nil
 
         await expect(trackedEvents.value).toEventually(haveCount(2), timeout: .seconds(2))
 
@@ -278,7 +456,7 @@ class PaywallEventTrackerTests: TestCase {
             originContextName: "monthly",
             destinationContextName: "annual",
             defaultIndex: 0
-        ), sessionID: sessionID)) == true
+        ), sessionID: sessionID)) != nil
 
         await expect(trackedEvents.value).toEventually(haveCount(2), timeout: .seconds(2))
 
@@ -318,7 +496,7 @@ class PaywallEventTrackerTests: TestCase {
             originProductIdentifier: "com.monthly",
             destinationProductIdentifier: "com.annual",
             defaultProductIdentifier: "com.annual"
-        ), sessionID: sessionID)) == true
+        ), sessionID: sessionID)) != nil
 
         await expect(trackedEvents.value).toEventually(haveCount(2), timeout: .seconds(2))
 
@@ -355,7 +533,7 @@ class PaywallEventTrackerTests: TestCase {
                 rootSelectedPackage: TestData.weeklyPackage
             ),
             sessionID: sessionID
-        )) == true
+        )) != nil
 
         expect(tracker.trackComponentInteraction(
             .paywallPackageSelectionSheetClose(
@@ -364,7 +542,7 @@ class PaywallEventTrackerTests: TestCase {
                 resultingRootPackage: TestData.weeklyPackage
             ),
             sessionID: sessionID
-        )) == true
+        )) != nil
 
         await expect(trackedEvents.value).toEventually(haveCount(3), timeout: .seconds(2))
 
@@ -489,7 +667,7 @@ class PaywallEventTrackerTests: TestCase {
                 currentProductIdentifier: "com.app.annual"
             ),
             sessionID: sessionID
-        )) == true
+        )) != nil
 
         await expect(trackedEvents.value).toEventually(haveCount(2), timeout: .seconds(2))
 
@@ -522,7 +700,7 @@ class PaywallEventTrackerTests: TestCase {
                 componentValue: "web_checkout"
             ),
             sessionID: sessionID
-        )) == true
+        )) != nil
 
         await expect(trackedEvents.value).toEventually(haveCount(2), timeout: .seconds(2))
 
@@ -562,7 +740,7 @@ class PaywallEventTrackerTests: TestCase {
                         ),
                         sessionID: sessionID
                     )
-                    if interactionTracked {
+                    if interactionTracked != nil {
                         interactionSuccessCount.modify { $0 += 1 }
                     }
                 }
@@ -591,21 +769,21 @@ class PaywallEventTrackerTests: TestCase {
         expect(tracker.trackComponentInteraction(
             .init(componentType: .tab, componentName: "n", componentValue: "for_a"),
             sessionID: dataA.sessionIdentifier
-        )) == true
+        )) != nil
         expect(tracker.trackComponentInteraction(
             .init(componentType: .tab, componentName: "n", componentValue: "for_b"),
             sessionID: dataB.sessionIdentifier
-        )) == true
+        )) != nil
 
         _ = tracker.trackPaywallClose(sessionID: dataA.sessionIdentifier)
         expect(tracker.trackComponentInteraction(
             .init(componentType: .tab, componentName: "n", componentValue: "after_close_a"),
             sessionID: dataA.sessionIdentifier
-        )) == false
+        )) == nil
         expect(tracker.trackComponentInteraction(
             .init(componentType: .tab, componentName: "n", componentValue: "still_b"),
             sessionID: dataB.sessionIdentifier
-        )) == true
+        )) != nil
 
         await expect(trackedEvents.value).toEventually(haveCount(6), timeout: .seconds(2))
     }
@@ -634,6 +812,20 @@ private extension PaywallEventTrackerTests {
         locale: .init(identifier: "en_US"),
         darkMode: false,
         source: nil
+        )
+    }
+
+    static func makePurchaseHandler(sharing tracker: PaywallEventTracker) -> PurchaseHandler {
+        return PurchaseHandler(
+            purchases: MockPurchases(
+                purchase: { _, _, _ in
+                    (transaction: nil, customerInfo: TestData.customerInfo, userCancelled: false)
+                },
+                restorePurchases: { TestData.customerInfo },
+                trackEvent: { _ in },
+                customerInfo: { TestData.customerInfo }
+            ),
+            eventTracker: tracker
         )
     }
 

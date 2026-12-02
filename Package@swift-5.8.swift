@@ -52,14 +52,18 @@ let package = Package(
                 path: "Sources",
                 exclude: ["Info.plist", "LocalReceiptParsing/ReceiptParser-only-files"],
                 resources: [
-                    .copy("../Sources/PrivacyInfo.xcprivacy")
+                    .copy("../Sources/PrivacyInfo.xcprivacy"),
+                    .copy("Resources/checkpoints")
                 ]),
         .target(name: "RevenueCat_CustomEntitlementComputation",
                 path: "CustomEntitlementComputation",
-                exclude: ["Info.plist", "LocalReceiptParsing/ReceiptParser-only-files"],
-                resources: [
-                    .copy("PrivacyInfo.xcprivacy")
+                exclude: [
+                    "Info.plist",
+                    "LocalReceiptParsing/ReceiptParser-only-files",
+                    "Checkpoints/CheckpointRuleDeliveryStore.swift",
+                    "Resources/checkpoints"
                 ],
+                resources: [.copy("PrivacyInfo.xcprivacy")],
                 swiftSettings: [.define("ENABLE_CUSTOM_ENTITLEMENT_COMPUTATION")]),
         // Receipt Parser
         .target(name: "ReceiptParser",
@@ -75,7 +79,6 @@ let package = Package(
                 dependencies: ["RevenueCat"],
                 path: "RevenueCatUI",
                 resources: [
-                    .copy("Resources/background.jpg"),
                     .process("Resources/icons.xcassets")
                 ]),
         .testTarget(name: "RevenueCatUITests",
@@ -85,11 +88,6 @@ let package = Package(
                         .product(name: "SnapshotTesting", package: "swift-snapshot-testing")
                     ],
                     exclude: ["Templates/__Snapshots__", "Data/__Snapshots__", "TestPlans"],
-                    resources: [.copy("Resources/header.heic"), .copy("Resources/background.heic")]),
-        .target(name: "RulesEngineInternal",
-                path: "RulesEngineInternal"),
-        .testTarget(name: "RulesEngineInternalTests",
-                    dependencies: ["RulesEngineInternal"],
-                    path: "Tests/RulesEngineInternalTests")
+                    resources: [.copy("Resources/header.heic"), .copy("Resources/background.heic")])
     ]
 )

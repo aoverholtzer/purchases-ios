@@ -23,36 +23,35 @@ import Foundation
 /// one workflow presentation (it is owned by `@State` in the view), matching Android's per-impression
 /// `workflowTraceId`. The `sink` is injectable so the event sequence can be unit tested.
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
-struct WorkflowStepEventTracker {
-
-    enum EntryReason: String {
-        case start
-        case forward
-        case back
-    }
+final class WorkflowStepEventTracker {
 
     private let workflow: PublishedWorkflow
-    private let traceId: String
+    /// The step `initialTrigger` picked, once shown. `initialStepId` is only its fallback.
+    private var resolvedInitialStepId: String?
+    let traceId: String
+    private let workflowBlobRef: String?
     private let sink: (WorkflowEvent) -> Void
 
     init(
         workflow: PublishedWorkflow,
         traceId: String,
+        workflowBlobRef: String? = nil,
         sink: @escaping (WorkflowEvent) -> Void
     ) {
         self.workflow = workflow
         self.traceId = traceId
+        self.workflowBlobRef = workflowBlobRef
         self.sink = sink
     }
 
     /// Emits `stepStarted` for the first step shown in the impression.
     func trackInitialStep(_ step: WorkflowStep) {
+        self.resolvedInitialStepId = step.id
         self.trackStepStarted(step, fromStepId: nil, entryReason: .start)
     }
 
     /// Emits `stepCompleted` for the step being left, then `stepStarted` for the step being entered.
-    /// Mirrors Android's `trackWorkflowStepNavigation`.
-    func trackNavigation(from fromStep: WorkflowStep, to toStep: WorkflowStep, entryReason: EntryReason) {
+    func trackNavigation(from fromStep: WorkflowStep, to toStep: WorkflowStep, entryReason: WorkflowEvent.EntryReason) {
         self.trackStepCompleted(fromStep, toStepId: toStep.id)
         self.trackStepStarted(toStep, fromStepId: fromStep.id, entryReason: entryReason)
     }
@@ -81,7 +80,7 @@ struct WorkflowStepEventTracker {
         )
     }
 
-    private func trackStepStarted(_ step: WorkflowStep, fromStepId: String?, entryReason: EntryReason) {
+    private func trackStepStarted(_ step: WorkflowStep, fromStepId: String?, entryReason: WorkflowEvent.EntryReason) {
         self.sink(
             .stepStarted(
                 .init(),
@@ -103,20 +102,28 @@ struct WorkflowStepEventTracker {
             workflowId: self.workflow.id,
             stepId: step.id,
             traceId: self.traceId,
+            workflowName: self.workflow.displayName,
+            stepType: step.type,
+            screenType: step.stepScreenType ?? [],
+            screenName: step.screenId.flatMap { self.workflow.screens[$0]?.name },
             fromStepId: fromStepId,
             toStepId: toStepId,
             entryReason: entryReason,
-            isFirstStep: step.id == self.workflow.initialStepId,
-            isLastStep: Self.isTerminalStep(step)
+            isFirstStep: step.id == (self.resolvedInitialStepId ?? self.workflow.initialStepId),
+            isLastStep: Self.isTerminalStep(step),
+            workflowBlobRef: self.workflowBlobRef,
+            fallbackOriginalStepId: step.fallbackOriginalStepId,
+            experiment: step.experimentData(workflowBlobRef: self.workflowBlobRef)
         )
     }
 
-    /// A step is terminal when none of its trigger actions navigate to another step. Mirrors Android's
-    /// `isTerminalStep` (`triggerActions.values.none { it is WorkflowTriggerAction.Step }`).
+    /// A step is terminal when none of its trigger actions navigate to another step.
     static func isTerminalStep(_ step: WorkflowStep) -> Bool {
         return !step.stepTriggerActions.values.contains { action in
-            if case .step = action { return true }
-            return false
+            switch action {
+            case .step, .branch: return true
+            case .unknown: return false
+            }
         }
     }
 

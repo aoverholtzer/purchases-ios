@@ -39,9 +39,6 @@ import Foundation
  */
 @objc(RCConfiguration) public final class Configuration: NSObject {
 
-    static let storeKitRequestTimeoutDefault: TimeInterval = 30
-    static let networkTimeoutDefault: TimeInterval = 60
-
     /// `UserDefaults` is included and compared by reference identity (the default `NSObject`
     /// equality). This dedups the common case (both `nil`, both `.standard`, or the same cached
     /// suite) while still rebuilding the SDK if a different `UserDefaults` instance is provided.
@@ -51,16 +48,22 @@ import Foundation
         let observerMode: Bool
         let userDefaults: UserDefaults?
         let storeKitVersion: StoreKitVersion
+        // TaskPriority is not Hashable, so store its raw value for configuration equality and hashing.
+        let introEligibilityWarmupPriorityRawValue: UInt8
         let dangerousSettings: DangerousSettings?
-        let networkTimeout: TimeInterval
+        let networkTimeout: NetworkTimeout
         let storeKit1Timeout: TimeInterval
         let platformInfo: Purchases.PlatformInfo?
         let entitlementVerificationMode: EntitlementVerificationMode
         let showStoreMessagesAutomatically: Bool
         let preferredLocale: String?
-        let automaticDeviceIdentifierCollectionEnabled: Bool
+        let deviceIdentifierCollectionMode: DeviceIdentifierCollectionMode
+        let adTrackingEnabled: Bool
         let diagnosticsEnabled: Bool
         let iamEnabled: Bool
+        let keychainAccessGroup: String?
+        let useExternalPurchaseCustomLinks: Bool
+        let enableExternalPurchasesInSimulator: Bool
     }
 
     internal let storage: Storage
@@ -73,17 +76,24 @@ import Foundation
     var observerMode: Bool { self.storage.observerMode }
     var userDefaults: UserDefaults? { self.storage.userDefaults }
     var storeKitVersion: StoreKitVersion { self.storage.storeKitVersion }
+    var introEligibilityWarmupPriority: TaskPriority {
+        TaskPriority(rawValue: self.storage.introEligibilityWarmupPriorityRawValue)
+    }
     var dangerousSettings: DangerousSettings? { self.storage.dangerousSettings }
-    var networkTimeout: TimeInterval { self.storage.networkTimeout }
+    var networkTimeout: NetworkTimeout { self.storage.networkTimeout }
     var storeKit1Timeout: TimeInterval { self.storage.storeKit1Timeout }
     var platformInfo: Purchases.PlatformInfo? { self.storage.platformInfo }
     var showStoreMessagesAutomatically: Bool { self.storage.showStoreMessagesAutomatically }
     var preferredLocale: String? { self.storage.preferredLocale }
-    var automaticDeviceIdentifierCollectionEnabled: Bool {
-        self.storage.automaticDeviceIdentifierCollectionEnabled
+    var deviceIdentifierCollectionMode: DeviceIdentifierCollectionMode {
+        self.storage.deviceIdentifierCollectionMode
     }
+    var adTrackingEnabled: Bool { self.storage.adTrackingEnabled }
     internal var diagnosticsEnabled: Bool { self.storage.diagnosticsEnabled }
     internal var iamEnabled: Bool { self.storage.iamEnabled }
+    internal var keychainAccessGroup: String? { self.storage.keychainAccessGroup }
+    internal var useExternalPurchaseCustomLinks: Bool { self.storage.useExternalPurchaseCustomLinks }
+    internal var enableExternalPurchasesInSimulator: Bool { self.storage.enableExternalPurchasesInSimulator }
 
     private init(with builder: Builder) {
         self.storage = Storage(
@@ -92,6 +102,7 @@ import Foundation
             observerMode: builder.observerMode,
             userDefaults: builder.userDefaults,
             storeKitVersion: builder.storeKitVersion,
+            introEligibilityWarmupPriorityRawValue: builder.introEligibilityWarmupPriority.rawValue,
             dangerousSettings: builder.dangerousSettings,
             networkTimeout: builder.networkTimeout,
             storeKit1Timeout: builder.storeKit1Timeout,
@@ -99,9 +110,13 @@ import Foundation
             entitlementVerificationMode: builder.entitlementVerificationMode,
             showStoreMessagesAutomatically: builder.showStoreMessagesAutomatically,
             preferredLocale: builder.preferredLocale,
-            automaticDeviceIdentifierCollectionEnabled: builder.automaticDeviceIdentifierCollectionEnabled,
+            deviceIdentifierCollectionMode: builder.deviceIdentifierCollectionMode,
+            adTrackingEnabled: builder.adTrackingEnabled,
             diagnosticsEnabled: builder.diagnosticsEnabled,
-            iamEnabled: builder.iamEnabled
+            iamEnabled: builder.iamEnabled,
+            keychainAccessGroup: builder.keychainAccessGroup,
+            useExternalPurchaseCustomLinks: builder.useExternalPurchaseCustomLinks,
+            enableExternalPurchasesInSimulator: builder.enableExternalPurchasesInSimulator
         )
     }
 
@@ -146,20 +161,25 @@ import Foundation
         private(set) var purchasesAreCompletedBy: PurchasesAreCompletedBy = .revenueCat
         private(set) var userDefaults: UserDefaults?
         private(set) var dangerousSettings: DangerousSettings?
-        private(set) var networkTimeout = Configuration.networkTimeoutDefault
+        private(set) var networkTimeout: NetworkTimeout = .default
         private(set) var storeKit1Timeout = Configuration.storeKitRequestTimeoutDefault
         private(set) var platformInfo: Purchases.PlatformInfo?
         private(set) var entitlementVerificationMode: EntitlementVerificationMode = .informational
         private(set) var showStoreMessagesAutomatically: Bool = true
+        private(set) var adTrackingEnabled = true
         private(set) var diagnosticsEnabled: Bool = false
         private(set) var iamEnabled: Bool = false
+        private(set) var keychainAccessGroup: String?
         private(set) var storeKitVersion: StoreKitVersion = .default
+        private(set) var introEligibilityWarmupPriority = Configuration.introEligibilityWarmupPriorityDefault
+        private(set) var useExternalPurchaseCustomLinks: Bool = false
+        private(set) var enableExternalPurchasesInSimulator: Bool = true
 
         /// The preferred locale for the requests.
         ///
         /// This locale is included in all requests made by `HTTPClient`.
         private(set) var preferredLocale: String?
-        private(set) var automaticDeviceIdentifierCollectionEnabled: Bool = true
+        private(set) var deviceIdentifierCollectionMode: DeviceIdentifierCollectionMode = .automatic
 
         #if !ENABLE_CUSTOM_ENTITLEMENT_COMPUTATION
 
@@ -255,7 +275,7 @@ import Foundation
 
         /// Set `networkTimeout`.
         @objc public func with(networkTimeout: TimeInterval) -> Builder {
-            self.networkTimeout = clamped(timeout: networkTimeout)
+            self.networkTimeout = .custom(clamped(timeout: networkTimeout))
             return self
         }
 
@@ -316,11 +336,15 @@ import Foundation
             return self
         }
 
-        /// Enabling diagnostics will send some performance and debugging information from the SDK to our servers.
-        /// Examples of this information include response times, cache hits or error codes.
-        /// This information will be anonymous so it can't be traced back to the end-user
+        /// Enabling diagnostics sends performance and debugging information from the SDK to RevenueCat,
+        /// including response times, cache hits, and error codes.
+        /// This information is anonymous and cannot be traced back to the end user.
         ///
-        /// Defaults to `false`
+        /// Diagnostics are not sent to RevenueCat by default. They can be enabled locally by calling this
+        /// method with `true`, or remotely only at the developer's request or with their explicit approval.
+        /// A remote setting takes precedence over the value configured here.
+        ///
+        /// Defaults to `false`.
         ///
         @available(iOS 15.0, tvOS 15.0, macOS 12.0, watchOS 8.0, *)
         @objc public func with(diagnosticsEnabled: Bool) -> Builder {
@@ -345,30 +369,83 @@ import Foundation
             return self
         }
 
+        /// Sets the initial task priority for automatic introductory-offer eligibility warm-up.
+        ///
+        /// Defaults to `.userInitiated`, so a paywall presented right after configuration doesn't wait
+        /// behind other background work. This is a scheduling preference and does not guarantee a
+        /// particular response time from StoreKit.
+        ///
+        /// This setting only affects eligibility warm-up. Asset and font warm-ups remain at `.background`.
+        @discardableResult
+        @_spi(Experimental)
+        public func with(introEligibilityWarmupPriority: TaskPriority) -> Builder {
+            self.introEligibilityWarmupPriority = introEligibilityWarmupPriority
+            return self
+        }
+
+        /// Set how the SDK collects device identifiers. ``DeviceIdentifierCollectionMode/automatic`` by default.
+        @objc public func with(deviceIdentifierCollectionMode: DeviceIdentifierCollectionMode) -> Builder {
+            self.deviceIdentifierCollectionMode = deviceIdentifierCollectionMode
+            return self
+        }
+
         /// Set `automaticDeviceIdentifierCollectionEnabled`. This is enabled by default.
         ///
-        /// Enable this setting to allow the collection of identifiers when setting the identifier for an
-        /// attribution network. For example, when calling``Purchases/setAdjustID(_:)``
-        /// or ``Purchases/setAppsflyerID(_:)``, the SDK would collect the device identifiers like
-        /// IDFA, IDFV or IP, if available, and send them to RevenueCat.
-        /// This is required by some attribution networks to attribute installs and re-installs.
-        ///
-        /// Enabling this setting does NOT mean we will always collect the identifiers. We will only do so when
-        /// setting an attribution network ID and the user has not limited tracking on their device.
-        ///
-        /// With this option disabled you can still collect device identifiers
-        /// by calling ``Purchases/collectDeviceIdentifiers()``
+        /// `true` is equivalent to ``DeviceIdentifierCollectionMode/automatic`` and `false` to
+        /// ``DeviceIdentifierCollectionMode/functional``.
+        @available(*, deprecated,
+                    message: "Use with(deviceIdentifierCollectionMode:): .automatic for true, .functional for false")
         @objc public func with(automaticDeviceIdentifierCollectionEnabled: Bool) -> Builder {
-            self.automaticDeviceIdentifierCollectionEnabled = automaticDeviceIdentifierCollectionEnabled
+            self.deviceIdentifierCollectionMode = automaticDeviceIdentifierCollectionEnabled ? .automatic : .functional
             return self
         }
 
         /// Set `iamEnabled`. This is *disabled* by default.
         ///
         /// Enabling tells the SDK to prefer using token-based user sessions for communicating with the server.
-        @_spi(Experimental)
+        ///
+        /// - SeeAlso: ``with(iamEnabled:keychainAccessGroup:)``
+        @_spi(Internal)
         @objc(withIAMEnabled:) public func with(iamEnabled: Bool) -> Builder {
             self.iamEnabled = iamEnabled
+            self.keychainAccessGroup = nil
+            return self
+        }
+
+        /// Set `iamEnabled` with a specific keychain access group. This is *disabled* by default.
+        ///
+        /// Enabling tells the SDK to prefer using token-based user sessions for communicating with the server.
+        /// Use the `keychainAccessGroup` parameter to share tokens between your app and its extensions.
+        @_spi(Internal)
+        @objc(withIAMEnabled:keychainAccessGroup:) public func with(iamEnabled: Bool,
+                                                                    keychainAccessGroup: String) -> Builder {
+            self.iamEnabled = iamEnabled
+            self.keychainAccessGroup = keychainAccessGroup
+            return self
+        }
+
+        /// Set `useExternalPurchaseCustomLinks`. This is *disabled* by default.
+        ///
+        /// Enabling it makes a web purchase button that opens its link in the external browser take part in
+        /// Apple's external purchase custom link programme: the customer is shown Apple's disclosure notice,
+        /// and the purchase is reported to Apple.
+        ///
+        /// - Parameter enableExternalPurchasesInSimulator: Whether the simulator offers external purchases in any
+        /// storefront. When disabled, the simulator behaves as a device does for a customer who is not
+        /// [eligible](https://developer.apple.com/documentation/storekit/externalpurchasecustomlink/iseligible).
+        /// Defaults to `true`. Has no effect on a physical device, nor while `useExternalPurchaseCustomLinks` is
+        /// `false`.
+        ///
+        /// - Important: The app has to carry Apple's external purchase link entitlement, otherwise no
+        /// purchase can be made outside the App Store.
+        ///
+        /// - Note: `ExternalPurchaseCustomLink.isEligible` returns `false` in the simulator, so Apple's disclosure
+        /// notice cannot be shown and an external purchase token cannot be minted there.
+        @_spi(Experimental)
+        public func with(useExternalPurchaseCustomLinks: Bool,
+                         enableExternalPurchasesInSimulator: Bool = true) -> Builder {
+            self.useExternalPurchaseCustomLinks = useExternalPurchaseCustomLinks
+            self.enableExternalPurchasesInSimulator = enableExternalPurchasesInSimulator
             return self
         }
 
@@ -406,7 +483,29 @@ import Foundation
 
 // MARK: - Public Keys
 
+extension Configuration.Builder {
+
+    // Ad tracking APIs are intentionally Swift-only.
+    /// Sets whether recording new RevenueCat ad events is initially enabled. Defaults to `true`.
+    ///
+    /// Pass the app's current decision on each launch; the SDK does not persist this setting
+    /// or infer it from ATT or an ad network. Pass `false` while the decision is unknown.
+    ///
+    /// Change this setting at runtime with ``AdTracker/isEnabled``. It does not affect purchases,
+    /// ad presentation, or reward verification. Reward analytics obey this setting.
+    @available(iOS 15.0, tvOS 15.0, macOS 12.0, watchOS 8.0, *)
+    public func with(adTrackingEnabled: Bool) -> Configuration.Builder {
+        self.adTrackingEnabled = adTrackingEnabled
+        return self
+    }
+
+}
+
 extension Configuration {
+
+    static let storeKitRequestTimeoutDefault: TimeInterval = 30
+    static let networkTimeoutDefault: TimeInterval = 60
+    static let introEligibilityWarmupPriorityDefault: TaskPriority = .userInitiated
 
     /// Defines how strict ``EntitlementInfo`` verification ought to be.
     ///
@@ -516,6 +615,15 @@ extension Configuration {
 
 extension Configuration.APIKeyValidationResult {
 
+    /// Whether configuring the SDK with this API key must be blocked in Release builds.
+    /// `uiPreviewMode` and `forceAllowTestStoreInReleaseBuilds` are opt-ins that intentionally bypass the guard.
+    // Visible for testing
+    func shouldBlockSimulatedStoreAPIKeyInRelease(dangerousSettings: DangerousSettings) -> Bool {
+        return self == .simulatedStore
+            && !dangerousSettings.uiPreviewMode
+            && !dangerousSettings.forceAllowTestStoreInReleaseBuilds
+    }
+
     func checkForSimulatedStoreAPIKeyInRelease(systemInfo: SystemInfo, apiKey: String) {
         // The `BYPASS_SIMULATED_STORE_RELEASE_CHECK` compilation flag opts out of the Release-build
         // safeguard. It exists for SDK consumers (e.g. purchases-kmp) that ship the SDK as a
@@ -523,7 +631,7 @@ extension Configuration.APIKeyValidationResult {
         // otherwise crash apps that use a Test Store API key during development. Setting this flag
         // means apps shipped to production with a Test Store API key won't be caught at runtime.
         #if !DEBUG && !BYPASS_SIMULATED_STORE_RELEASE_CHECK
-        guard self == .simulatedStore, !systemInfo.dangerousSettings.uiPreviewMode else {
+        guard self.shouldBlockSimulatedStoreAPIKeyInRelease(dangerousSettings: systemInfo.dangerousSettings) else {
             return
         }
 
@@ -547,4 +655,63 @@ extension Configuration.APIKeyValidationResult {
         }
         #endif
     }
+}
+
+/// Defines which device identifiers the SDK sends to RevenueCat without an explicit call.
+///
+/// ``Purchases/collectDeviceIdentifiers()`` collects them in every mode.
+///
+/// ### Related Symbols
+/// - ``Configuration/Builder/with(deviceIdentifierCollectionMode:)``
+@objc(RCDeviceIdentifierCollectionMode)
+public final class DeviceIdentifierCollectionMode: NSObject {
+
+    enum Value {
+        case automatic, functional, manualOnly
+    }
+
+    let value: Value
+
+    /// The SDK sends the device's `identifierForVendor` in the `X-Apple-Device-Identifier` header of
+    /// its requests, and collects device identifiers like IDFA, IDFV or IP, if available, when setting
+    /// the identifier for an attribution network. For example, when calling
+    /// ``Purchases/setAdjustID(_:)`` or ``Purchases/setAppsflyerID(_:)``.
+    /// This is required by some attribution networks to attribute installs and re-installs.
+    ///
+    /// The IDFA is all zeros unless the user has authorized tracking. The IDFV and IP are collected
+    /// regardless.
+    @objc public static let automatic = DeviceIdentifierCollectionMode(.automatic)
+
+    /// The SDK only sends the device's `identifierForVendor` in the `X-Apple-Device-Identifier` header
+    /// of its requests. RevenueCat needs it to validate StoreKit 1 receipts created with a StoreKit
+    /// Configuration file in Xcode. In macOS and Mac Catalyst sandbox builds, the header carries an
+    /// identifier derived from the device's MAC address instead.
+    @objc public static let functional = DeviceIdentifierCollectionMode(.functional)
+
+    /// The SDK does not send the `X-Apple-Device-Identifier` header and only collects device
+    /// identifiers when ``Purchases/collectDeviceIdentifiers()`` is called.
+    ///
+    /// - Warning: RevenueCat needs the `X-Apple-Device-Identifier` header to validate StoreKit 1
+    /// receipts created with a StoreKit Configuration file in Xcode. In this mode, those test
+    /// purchases fail.
+    @objc public static let manualOnly = DeviceIdentifierCollectionMode(.manualOnly)
+
+    var collectsAutomatically: Bool {
+        switch self.value {
+        case .automatic: return true
+        case .functional, .manualOnly: return false
+        }
+    }
+
+    var sendsHeader: Bool {
+        switch self.value {
+        case .automatic, .functional: return true
+        case .manualOnly: return false
+        }
+    }
+
+    private init(_ value: Value) {
+        self.value = value
+    }
+
 }

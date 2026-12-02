@@ -98,7 +98,10 @@ class DeviceCache {
 
     // MARK: - generic methods
 
-    private func value<Key: DeviceCacheKeyType, Value: Codable>(for key: Key) -> Value? {
+    private func value<Key: DeviceCacheKeyType, Value: Codable>(
+        for key: Key,
+        decoder: JSONDecoder
+    ) -> Value? {
         // Large data used to be stored in the user defaults and resulted in crashes, we need to ensure that
         // we are cleaning out that data
         userDefaults.write { defaults in
@@ -106,12 +109,12 @@ class DeviceCache {
         }
 
         // Try to get from new cache location first
-        if let value: Value = try? self.largeItemCache.value(forKey: key.rawValue) {
+        if let value: Value = try? self.largeItemCache.value(forKey: key.rawValue, decoder: decoder) {
             return value
         }
 
         // Check old documents directory and migrate if found
-        return self.migrateAndReturnValueIfNeeded(for: key.rawValue)
+        return self.migrateAndReturnValueIfNeeded(for: key.rawValue, decoder: decoder)
     }
 
     // MARK: - appUserID
@@ -128,6 +131,9 @@ class DeviceCache {
             userDefaults.removeObject(forKey: CacheKeys.legacyGeneratedAppUserDefaults)
             userDefaults.removeObject(
                 forKey: CacheKey.customerInfo(oldAppUserID)
+            )
+            userDefaults.removeObject(
+                forKey: CacheKey.subscriberDimensions(oldAppUserID)
             )
 
             // Clear CustomerInfo cache timestamp for oldAppUserID.
@@ -177,6 +183,36 @@ class DeviceCache {
         }
     }
 
+    // MARK: - Subscriber dimensions
+
+    func cachedSubscriberDimensions(appUserID: String) -> CachedSubscriberDimensions? {
+        return self.userDefaults.read { defaults -> CachedSubscriberDimensions? in
+            guard let data = defaults.data(forKey: CacheKey.subscriberDimensions(appUserID)) else { return nil }
+
+            return try? JSONDecoder.default.decode(CachedSubscriberDimensions.self, jsonData: data)
+        }
+    }
+
+    func cache(subscriberDimensions: Data, asOf: UInt64, appUserID: String) {
+        guard let data = try? JSONEncoder.default.encode(
+            value: CachedSubscriberDimensions(data: subscriberDimensions, asOf: asOf)
+        ) else { return }
+
+        self.userDefaults.write {
+            $0.set(data, forKey: CacheKey.subscriberDimensions(appUserID))
+        }
+    }
+
+    func clearSubscriberDimensions(appUserID: String, ifNotNewerThan supersededAt: UInt64) {
+        self.userDefaults.write { defaults in
+            guard let data = defaults.data(forKey: CacheKey.subscriberDimensions(appUserID)),
+                  let cached = try? JSONDecoder.default.decode(CachedSubscriberDimensions.self, jsonData: data),
+                  cached.asOf <= supersededAt else { return }
+
+            defaults.removeObject(forKey: CacheKey.subscriberDimensions(appUserID))
+        }
+    }
+
     func isCustomerInfoCacheStale(appUserID: String, isAppBackgrounded: Bool) -> Bool {
         return self.userDefaults.read {
             guard let cachesLastUpdated = Self.customerInfoLastUpdated($0, appUserID: appUserID) else {
@@ -212,12 +248,12 @@ class DeviceCache {
     // MARK: - Offerings
 
     func cachedOfferingsContents(appUserID: String) -> Offerings.Contents? {
-        return self.value(for: CacheKey.offerings(appUserID))
+        return self.value(for: CacheKey.offerings(appUserID), decoder: JSONDecoder.makeDefault())
     }
 
     func cache(
         offerings: Offerings,
-        diskContents: Offerings.Contents? = nil,
+        fetchResult: OfferingsFetchResult? = nil,
         preferredLocales: [String],
         appUserID: String
     ) {
@@ -228,7 +264,24 @@ class DeviceCache {
         self.offeringsCachePreferredLocales.value = preferredLocales
 
         let key = CacheKey.offerings(appUserID).rawValue
-        if self.largeItemCache.set(codable: diskContents ?? offerings.contents, forKey: key) {
+        let contents = fetchResult?.contents ?? offerings.contents
+        let didCache: Bool
+        if let rawResponseData = fetchResult?.rawResponseData {
+            do {
+                let data = try Self.offeringsCacheData(
+                    responseData: rawResponseData,
+                    originalSource: contents.originalSource
+                )
+                didCache = self.largeItemCache.set(data: data, forKey: key)
+            } catch {
+                Logger.error(Strings.cache.failed_to_save_codable_to_cache(error))
+                didCache = false
+            }
+        } else {
+            didCache = self.largeItemCache.set(codable: contents, forKey: key)
+        }
+
+        if didCache {
 
             // Delete old file from documents directory if it exists
             self.deleteOldFileIfNeeded(for: key)
@@ -296,9 +349,52 @@ class DeviceCache {
         }
     }
 
+    func merge(subscriberAttributes: SubscriberAttribute.Dictionary, appUserID: String) {
+        self.lockingUserDefaults.write {
+            let localAttributes = Self.storedSubscriberAttributes($0, appUserID: appUserID)
+
+            // start with the new attributes as the source of truth
+            var merged = subscriberAttributes
+            for (id, localAttribute) in localAttributes {
+                if let newAttribute = subscriberAttributes[id] {
+                    if localAttribute.setTime > newAttribute.setTime {
+                        // the existing attribute was modified more recently than the one we're asked to save
+                        // keep the existing one so it can still get synced
+                        merged[id] = localAttribute
+                    } else {
+                        // the new attribute was modified more recently than the local attribute
+                        // the new attribute overrides the locally saved one
+                    }
+                } else {
+                    // the new set of information does not have this locally-saved attribute
+                    if localAttribute.isSynced {
+                        // the attribute was already synced. therefore it has been *deleted* on the server
+                        // do nothing here to remove it from the locally cached attributes
+                    } else {
+                        // the existing attribute has NOT been synced
+                        // therefore we need to preserve it so it can be saved
+                        merged[id] = localAttribute
+                    }
+                }
+            }
+
+            if merged != localAttributes {
+                // use "set" instead of "store", because the latter does its own naive merging
+                // that would preserve a deleted-from-the-server attribute in the local cache
+                Self.set($0, subscriberAttributesByKey: merged, appUserID: appUserID)
+            }
+        }
+    }
+
     func subscriberAttribute(attributeKey: String, appUserID: String) -> SubscriberAttribute? {
         return self.userDefaults.read {
             Self.storedSubscriberAttributes($0, appUserID: appUserID)[attributeKey]
+        }
+    }
+
+    func subscriberAttributes(appUserID: String) -> SubscriberAttribute.Dictionary {
+        return self.userDefaults.read {
+            Self.storedSubscriberAttributes($0, appUserID: appUserID)
         }
     }
 
@@ -434,7 +530,7 @@ class DeviceCache {
     }
 
     var cachedProductEntitlementMapping: ProductEntitlementMapping? {
-        return self.value(for: CacheKeys.productEntitlementMapping)
+        return self.value(for: CacheKeys.productEntitlementMapping, decoder: .default)
     }
 
     // MARK: - StoreKit 2
@@ -463,6 +559,23 @@ class DeviceCache {
             return self.userDefaults.read { userDefaults in
                 userDefaults.array(
                     forKey: CacheKey.syncedSK2ObserverModeTransactionIDs.rawValue) as? [UInt64] ?? []
+            }
+        }
+    }
+
+    func cachedSK2ObserverModeReceiptRetry() -> SK2ObserverModeReceiptRetry? {
+        self.userDefaults.read { defaults in
+            guard let data = defaults.data(forKey: CacheKey.sk2ObserverModeReceiptRetry.rawValue) else { return nil }
+            return try? JSONDecoder().decode(SK2ObserverModeReceiptRetry.self, from: data)
+        }
+    }
+
+    func cacheSK2ObserverModeReceiptRetry(_ retry: SK2ObserverModeReceiptRetry?) {
+        self.userDefaults.write { defaults in
+            if let retry, let data = try? JSONEncoder().encode(retry) {
+                defaults.set(data, forKey: CacheKey.sk2ObserverModeReceiptRetry.rawValue)
+            } else {
+                defaults.removeObject(forKey: CacheKey.sk2ObserverModeReceiptRetry.rawValue)
             }
         }
     }
@@ -538,10 +651,12 @@ class DeviceCache {
 
         case customerInfo(String)
         case customerInfoLastUpdated(String)
+        case subscriberDimensions(String)
         case offerings(String)
         case legacySubscriberAttributes(String)
         case attributionDataDefaults(String)
         case syncedSK2ObserverModeTransactionIDs
+        case sk2ObserverModeReceiptRetry
         case virtualCurrencies(String)
         case virtualCurrenciesLastUpdated(String)
 
@@ -549,17 +664,27 @@ class DeviceCache {
             switch self {
             case let .customerInfo(userID): return "\(Self.base)purchaserInfo.\(userID)"
             case let .customerInfoLastUpdated(userID): return "\(Self.base)purchaserInfoLastUpdated.\(userID)"
+            case let .subscriberDimensions(userID): return "\(Self.base)subscriberDimensions.\(userID)"
             case let .offerings(userID): return "\(Self.base)offerings.\(userID)"
             case let .legacySubscriberAttributes(userID): return "\(Self.legacySubscriberAttributesBase)\(userID)"
             case let .attributionDataDefaults(userID): return "\(Self.base)attribution.\(userID)"
             case .syncedSK2ObserverModeTransactionIDs:
                 return "\(Self.base)syncedSK2ObserverModeTransactionIDs"
+            case .sk2ObserverModeReceiptRetry:
+                return "\(Self.base)sk2ObserverModeReceiptRetry"
             case let .virtualCurrencies(userID): return "\(Self.base)virtualCurrencies.\(userID)"
             case let .virtualCurrenciesLastUpdated(userID): return "\(Self.base)virtualCurrenciesLastUpdated.\(userID)"
             }
         }
 
     }
+
+}
+
+struct CachedSubscriberDimensions: Codable, Equatable, Sendable {
+
+    let data: Data
+    let asOf: UInt64
 
 }
 
@@ -644,6 +769,20 @@ private extension DeviceCache {
             subscriberAttributesForAppUserID[key] = attributes.asDictionary()
         }
         groupedSubscriberAttributes[appUserID] = subscriberAttributesForAppUserID
+        userDefaults.set(groupedSubscriberAttributes, forKey: CacheKeys.subscriberAttributes)
+    }
+
+    static func set(
+        _ userDefaults: UserDefaults,
+        subscriberAttributesByKey: [String: SubscriberAttribute],
+        appUserID: String
+    ) {
+        var groupedSubscriberAttributes = Self.storedAttributesForAllUsers(userDefaults)
+        if subscriberAttributesByKey.isEmpty {
+            groupedSubscriberAttributes.removeValue(forKey: appUserID)
+        } else {
+            groupedSubscriberAttributes[appUserID] = subscriberAttributesByKey.mapValues { $0.asDictionary() }
+        }
         userDefaults.set(groupedSubscriberAttributes, forKey: CacheKeys.subscriberAttributes)
     }
 
@@ -810,6 +949,22 @@ fileprivate extension UserDefaults {
 
 private extension DeviceCache {
 
+    static func offeringsCacheData(
+        responseData: Data,
+        originalSource: Offerings.OriginalSource
+    ) throws -> Data {
+        let value = try JSONSerialization.jsonObject(with: responseData)
+        guard var object = value as? [String: Any] else {
+            throw EncodingError.invalidValue(
+                value,
+                .init(codingPath: [], debugDescription: "Offerings response must be a JSON object")
+            )
+        }
+
+        object["original_source"] = originalSource.rawValue
+        return try JSONSerialization.data(withJSONObject: object)
+    }
+
     enum CacheDuration {
 
         // swiftlint:disable:next nesting
@@ -874,14 +1029,17 @@ private extension DeviceCache {
     }
 
     // swiftlint:enable avoid_using_directory_apis_directly
-    private func migrateAndReturnValueIfNeeded<Value: Codable>(for key: String) -> Value? {
+    private func migrateAndReturnValueIfNeeded<Value: Codable>(
+        for key: String,
+        decoder: JSONDecoder
+    ) -> Value? {
         return self.migrationLock.perform {
             guard let oldDirectoryURL = self.oldDocumentsDirectoryURL() else { return nil }
 
             let oldFileURL = oldDirectoryURL.appendingPathComponent(key)
 
             // Check if file already exists in new location (it may have been migrated before the lock was released)
-            if let value: Value = try? self.largeItemCache.value(forKey: key) {
+            if let value: Value = try? self.largeItemCache.value(forKey: key, decoder: decoder) {
                 // File already migrated, clean up old file if it still exists
                 if fileManager.fileExists(atPath: oldFileURL.path) {
                     try? fileManager.removeItem(at: oldFileURL)
@@ -898,7 +1056,7 @@ private extension DeviceCache {
             // Try to load from old location
             // If decoding of the file from the old location fails, remove it since the file is corrupt
             guard let data = try? Data(contentsOf: oldFileURL),
-                  let value: Value = try? JSONDecoder.default.decode(jsonData: data, logErrors: true) else {
+                  let value: Value = try? decoder.decode(jsonData: data, logErrors: true) else {
                 try? fileManager.removeItem(at: oldFileURL)
                 return nil
             }

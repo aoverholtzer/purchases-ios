@@ -22,6 +22,91 @@ import XCTest
 @MainActor
 final class FileImageLoaderTests: TestCase {
 
+    func testCachedLegacyPlaceholderDecodesWithoutNetworkOrDiskLookupDuringInitialization() async throws {
+        let network = ImageDownloadStub()
+        let fileManager = ImageLoaderFileManager()
+        let repository = FileRepository(
+            networkService: network,
+            fileManager: fileManager,
+            basePath: "FileImageLoaderTests-\(UUID().uuidString)"
+        )
+        let webp = Self.makeLocalURL(filename: "candidate.webp")
+        let heic = Self.makeLocalURL(filename: "legacy.heic")
+        let cached = try XCTUnwrap(repository.generateLocalFilesystemURL(forRemoteURL: heic, withChecksum: nil))
+        try Self.writeImageData(Self.heicData(), to: cached)
+        let loader = FileImageLoader(fileRepository: repository, url: webp, cachedAlternativeURL: heic)
+        XCTAssertEqual(fileManager.attributeReadCount.value, 0)
+        await loader.load()
+        XCTAssertNotNil(loader.result)
+        XCTAssertTrue(loader.wasLoadedFromCache)
+        XCTAssertEqual(fileManager.attributeReadCount.value, 1)
+        let requests = await network.requests
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    func testMalformedWebPStillLoadsFullHEICWithoutRequestingLegacyPlaceholder() async throws {
+        let full = Self.makeLocalURL(filename: "full.heic")
+        let webp = Self.makeLocalURL(filename: "candidate.webp")
+        let heic = Self.makeLocalURL(filename: "legacy.heic")
+        let network = ImageDownloadStub(responses: [full: try Self.heicData(), webp: Data("invalid".utf8)])
+        let repository = FileRepository(networkService: network, basePath: "FileImageLoaderTests-\(UUID().uuidString)")
+        let high = FileImageLoader(fileRepository: repository, url: full)
+        let low = FileImageLoader(fileRepository: repository, url: webp, cachedAlternativeURL: heic)
+        async let highLoad: Void = high.load()
+        async let lowLoad: Void = low.load()
+        _ = await (highLoad, lowLoad)
+        XCTAssertNotNil(high.result)
+        XCTAssertNil(low.result)
+        let requests = await network.requests
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(Set(requests), [full, webp])
+    }
+
+    func testRepeatedCachedLoadSkipsDiskAccessAfterFileIsRemoved() throws {
+        let fileManager = ImageLoaderFileManager()
+        let fileRepository = self.makeFileRepository(fileManager: fileManager)
+        let url = try XCTUnwrap(URL(string: "https://assets.example.com/\(UUID().uuidString).png"))
+        let cachedURL = try XCTUnwrap(fileRepository.generateLocalFilesystemURL(forRemoteURL: url, withChecksum: nil))
+        try Self.writeImageData(Self.makeImageData(variant: .red), to: cachedURL)
+
+        let loader = FileImageLoader(fileRepository: fileRepository, url: url)
+        let result = try XCTUnwrap(loader.result)
+        expect(loader.wasLoadedFromCache) == true
+        expect(fileManager.attributeReadCount.value) == 1
+        try FileManager.default.removeItem(at: cachedURL)
+
+        let repeatedLoader = FileImageLoader(fileRepository: fileRepository, url: url)
+
+        expect(repeatedLoader.result?.image) == result.image
+        expect(repeatedLoader.result?.size) == result.size
+        expect(repeatedLoader.wasLoadedFromCache) == true
+        expect(fileManager.attributeReadCount.value) == 1
+    }
+
+    func testAsyncLoadCachesImageForSubsequentLoaders() async throws {
+        let fileManager = ImageLoaderFileManager()
+        let fileRepository = self.makeFileRepository(fileManager: fileManager)
+        let url = try XCTUnwrap(URL(string: "https://assets.example.com/\(UUID().uuidString).png"))
+        let loader = FileImageLoader(fileRepository: fileRepository, url: url)
+        expect(loader.result).to(beNil())
+        expect(loader.wasLoadedFromCache) == false
+        expect(fileManager.attributeReadCount.value) == 1
+
+        let cachedURL = try XCTUnwrap(fileRepository.generateLocalFilesystemURL(forRemoteURL: url, withChecksum: nil))
+        try Self.writeImageData(Self.makeImageData(variant: .blue), to: cachedURL)
+        await loader.load()
+        let result = try XCTUnwrap(loader.result)
+        expect(fileManager.attributeReadCount.value) == 2
+        try FileManager.default.removeItem(at: cachedURL)
+
+        let repeatedLoader = FileImageLoader(fileRepository: fileRepository, url: url)
+
+        expect(repeatedLoader.result?.image) == result.image
+        expect(repeatedLoader.result?.size) == result.size
+        expect(repeatedLoader.wasLoadedFromCache) == true
+        expect(fileManager.attributeReadCount.value) == 2
+    }
+
     func testUpdateURLLoadsNewCachedImage() throws {
         guard #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) else {
             throw XCTSkip("API only available on iOS 16")
@@ -189,12 +274,59 @@ final class FileImageLoaderTests: TestCase {
         await self.fulfillment(of: [completion], timeout: 5)
     }
 
+    #if os(iOS)
+    // A tab switch reuses the image view at the same position with a new URL.
+    // No render for the new URL may show the previous URL's image.
+    func testRemoteImageDoesNotRenderPreviousImageAfterURLChange() throws {
+        guard #available(iOS 16.0, *) else {
+            throw XCTSkip("API only available on iOS 16")
+        }
+
+        let urlA = try XCTUnwrap(URL(string: "https://assets.example.com/\(UUID().uuidString)-a.png"))
+        let urlB = try XCTUnwrap(URL(string: "https://assets.example.com/\(UUID().uuidString)-b.png"))
+        let dataA = try Self.makeImageData(variant: .red)
+        let dataB = try Self.makeImageData(variant: .blue)
+        let cachedURLA = try XCTUnwrap(
+            FileRepository.shared.generateLocalFilesystemURL(forRemoteURL: urlA, withChecksum: nil)
+        )
+        let cachedURLB = try XCTUnwrap(
+            FileRepository.shared.generateLocalFilesystemURL(forRemoteURL: urlB, withChecksum: nil)
+        )
+        try Self.writeImageData(dataA, to: cachedURLA)
+        try Self.writeImageData(dataB, to: cachedURLB)
+        defer {
+            try? FileManager.default.removeItem(at: cachedURLA)
+            try? FileManager.default.removeItem(at: cachedURLB)
+        }
+
+        let model = RemoteImageURLModel(url: urlA)
+        let recorder = RemoteImageRenderRecorder()
+        let controller = UIHostingController(rootView: RemoteImageURLHost(model: model, recorder: recorder))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        controller.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        model.url = urlB
+        controller.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+
+        let rendersForB = recorder.renders.filter { $0.url == urlB }
+        expect(rendersForB).toNot(beEmpty())
+        // A is red, B is blue. A failed pixel read is nil, so it fails too.
+        expect(rendersForB.map { $0.image.dominantColor() }).to(allPass(equal(.blue)))
+    }
+    #endif
+
     // MARK: - Helpers
 
-    private func makeFileRepository() -> FileRepository {
+    private func makeFileRepository(fileManager: FileManager = .default) -> FileRepository {
         return FileRepository(
             networkService: URLSession.shared,
-            fileManager: FileManager.default,
+            fileManager: fileManager,
             basePath: "FileImageLoaderTests-\(UUID().uuidString)"
         )
     }
@@ -205,8 +337,16 @@ final class FileImageLoaderTests: TestCase {
         try data.write(to: url, options: .atomic)
     }
 
+    private static func heicData() throws -> Data {
+        let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources")
+        return try Data(contentsOf: resources.appendingPathComponent("header.heic"))
+    }
+
     private static func makeLocalURL(filename: String) -> URL {
-        return FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        return FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathComponent(filename)
     }
 
     // We need valid image bytes because FileImageLoader uses URL.asImageAndSize,
@@ -215,6 +355,36 @@ final class FileImageLoaderTests: TestCase {
     private static func makeImageData(variant: TestImageVariant) throws -> Data {
         let base64 = variant.base64PNG
         return try XCTUnwrap(Data(base64Encoded: base64))
+    }
+
+}
+
+private actor ImageDownloadStub: SimpleNetworkServiceType {
+
+    private let responses: [URL: Data]
+    private(set) var requests: [URL] = []
+
+    init(responses: [URL: Data] = [:]) {
+        self.responses = responses
+    }
+
+    func downloadFile(from url: URL) async throws -> URL {
+        self.requests.append(url)
+        guard let data = self.responses[url] else { throw URLError(.resourceUnavailable) }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try data.write(to: file)
+        return file
+    }
+
+}
+
+private final class ImageLoaderFileManager: FileManager, @unchecked Sendable {
+
+    let attributeReadCount = Atomic(0)
+
+    override func attributesOfItem(atPath path: String) throws -> [FileAttributeKey: Any] {
+        self.attributeReadCount.increment()
+        return try super.attributesOfItem(atPath: path)
     }
 
 }
@@ -238,10 +408,59 @@ private enum TestImageVariant: String {
     }
 }
 
+#if os(iOS)
+private final class RemoteImageURLModel: ObservableObject {
+    @Published var url: URL
+    init(url: URL) { self.url = url }
+}
+
+private final class RemoteImageRenderRecorder {
+    var renders: [(url: URL, image: Image)] = []
+
+    func record(_ image: Image, for url: URL) -> Image {
+        self.renders.append((url: url, image: image))
+        return image
+    }
+}
+
+@available(iOS 15.0, *)
+private struct RemoteImageURLHost: View {
+    @ObservedObject var model: RemoteImageURLModel
+    let recorder: RemoteImageRenderRecorder
+
+    var body: some View {
+        let url = self.model.url
+        RemoteImage(url: url) { image, _ in
+            self.recorder.record(image, for: url).resizable()
+        }
+    }
+}
+#endif
+
 // MARK: - Private
 
 @available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *)
 private extension Image {
+
+    #if os(iOS)
+    @MainActor
+    func dominantColor() -> TestImageVariant? {
+        guard let cgImage = ImageRenderer(content: self.resizable().frame(width: 2, height: 2)).cgImage,
+              let data = cgImage.dataProvider?.data,
+              let bytes = CFDataGetBytePtr(data) else {
+            return nil
+        }
+        let isBGR = cgImage.bitmapInfo.contains(.byteOrder32Little)
+        let red = isBGR ? bytes[2] : bytes[0]
+        let green = bytes[1]
+        let blue = isBGR ? bytes[0] : bytes[2]
+        switch max(red, green, blue) {
+        case red: return .red
+        case blue: return .blue
+        default: return .green
+        }
+    }
+    #endif
 
     @MainActor
     func platformPNGData() -> Data? {

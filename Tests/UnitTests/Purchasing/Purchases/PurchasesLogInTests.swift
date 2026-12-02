@@ -11,11 +11,12 @@
 //
 //  Created by Nacho Soto on 8/15/22.
 
+@preconcurrency import Combine
 import Nimble
 import StoreKit
 import XCTest
 
-@testable import RevenueCat
+@_spi(Internal) @testable import RevenueCat
 
 class BasePurchasesLogInTests: BasePurchasesTests {}
 
@@ -25,6 +26,35 @@ class PurchasesLogInTests: BasePurchasesLogInTests {
         try super.setUpWithError()
 
         self.setupAnonPurchases()
+    }
+
+    @available(iOS 15.0, tvOS 15.0, macOS 12.0, watchOS 8.0, *)
+    func testLogInPreservesDisabledAdTracking() async throws {
+        let tracker = self.purchases.adTracker
+        tracker.isEnabled = false
+        self.identityManager.mockLogInResult = .success((Self.mockLoggedInInfo, true))
+
+        let result = try await self.purchases.logIn(Self.appUserID)
+
+        expect(result.0) == Self.mockLoggedInInfo
+        expect(self.identityManager.invokedLogInCount) == 1
+        expect(self.purchases.adTracker) === tracker
+        expect(self.purchases.adTracker.isEnabled) == false
+    }
+
+    @available(iOS 15.0, tvOS 15.0, macOS 12.0, watchOS 8.0, *)
+    func testLogOutPreservesDisabledAdTracking() async throws {
+        let tracker = self.purchases.adTracker
+        tracker.isEnabled = false
+        self.identityManager.mockIsAnonymous = false
+        self.backend.overrideCustomerInfoResult = .success(Self.mockLoggedOutInfo)
+
+        let customerInfo = try await self.purchases.logOut()
+
+        expect(customerInfo) == Self.mockLoggedOutInfo
+        expect(self.identityManager.invokedLogOutCount) == 1
+        expect(self.purchases.adTracker) === tracker
+        expect(self.purchases.adTracker.isEnabled) == false
     }
 
     func testLogInWithSuccess() {
@@ -59,6 +89,50 @@ class PurchasesLogInTests: BasePurchasesLogInTests {
 
         expect(self.identityManager.invokedLogInParametersList) == [Self.appUserID]
         expect(self.mockRemoteConfigManager.invokedRefreshRemoteConfigCount) == baselineRefreshCount + 1
+    }
+
+    func testLogInWithCurrentAppUserIDDoesNotUpdateCaches() {
+        expect(self.backend.getCustomerInfoCallCount).toEventually(equal(1))
+        // the mock now reports `appUserID` as the current user
+        self.identityManager.mockIsAnonymous = false
+        self.identityManager.mockLogInResult = .success((Self.mockLoggedInInfo, false))
+
+        let baselineOfferingsCount = self.mockOfferingsManager.invokedUpdateOfferingsCacheCount
+        let baselineRemoteConfigCount = self.mockRemoteConfigManager.invokedRefreshRemoteConfigCount
+
+        let result = waitUntilValue { completed in
+            self.purchases.logIn(Self.appUserID) { customerInfo, created, error in
+                completed(Self.logInResult(customerInfo, created, error))
+            }
+        }
+
+        expect(result).to(beSuccess())
+        expect(result?.value) == (Self.mockLoggedInInfo, false)
+        expect(self.identityManager.invokedLogInParametersList) == [Self.appUserID]
+        expect(self.backend.getCustomerInfoCallCount) == 1
+        expect(self.mockOfferingsManager.invokedUpdateOfferingsCacheCount) == baselineOfferingsCount
+        expect(self.mockRemoteConfigManager.invokedRefreshRemoteConfigCount) == baselineRemoteConfigCount
+    }
+
+    func testLogInWithUntrimmedCurrentAppUserIDDoesNotUpdateCaches() {
+        expect(self.backend.getCustomerInfoCallCount).toEventually(equal(1))
+        // the mock now reports `appUserID` as the current user
+        self.identityManager.mockIsAnonymous = false
+        self.identityManager.mockLogInResult = .success((Self.mockLoggedInInfo, false))
+
+        let baselineOfferingsCount = self.mockOfferingsManager.invokedUpdateOfferingsCacheCount
+        let baselineRemoteConfigCount = self.mockRemoteConfigManager.invokedRefreshRemoteConfigCount
+
+        waitUntil { completed in
+            self.purchases.logIn("  \(Self.appUserID)  ") { _, _, _ in
+                completed()
+            }
+        }
+
+        expect(self.identityManager.invokedLogInParametersList) == [Self.appUserID]
+        expect(self.backend.getCustomerInfoCallCount) == 1
+        expect(self.mockOfferingsManager.invokedUpdateOfferingsCacheCount) == baselineOfferingsCount
+        expect(self.mockRemoteConfigManager.invokedRefreshRemoteConfigCount) == baselineRemoteConfigCount
     }
 
     func testLogInWithFailure() {
@@ -101,6 +175,31 @@ class PurchasesLogInTests: BasePurchasesLogInTests {
         expect(self.identityManager.invokedLogOutCount) == 1
         expect(self.mockRemoteConfigManager.invokedRefreshRemoteConfigCount) == baselineRemoteConfigRefreshCount + 1
         expect(self.mockRemoteConfigManager.invokedRefreshRemoteConfigParametersList.last?.isAppBackgrounded) == true
+    }
+
+    func testLogOutPublishesWebBundleCacheClearEvent() async {
+        let eventBus = WebBundleEventBus()
+        Purchases.clearSingleton()
+        self.initializePurchasesInstance(appUserId: Self.appUserID, webBundleEventBus: eventBus)
+        self.identityManager.mockLogOutError = nil
+        self.backend.overrideCustomerInfoResult = .success(Self.mockLoggedOutInfo)
+        let cacheClearReceived = self.expectation(description: "Web bundle cache clear received")
+        let logoutCompleted = self.expectation(description: "Log out completed")
+        let cancellable = eventBus.publisher
+            .dropFirst()
+            .sink { event in
+                if event == .cacheClearRequested {
+                    cacheClearReceived.fulfill()
+                }
+            }
+
+        self.purchases.logOut { _, error in
+            XCTAssertNil(error)
+            logoutCompleted.fulfill()
+        }
+
+        await self.fulfillment(of: [cacheClearReceived, logoutCompleted], timeout: 1)
+        withExtendedLifetime(cancellable) {}
     }
 
     func testLogOutWithFailure() {
@@ -267,7 +366,8 @@ class PurchasesLogInTests: BasePurchasesLogInTests {
     }
 
     @available(*, deprecated)
-    func testCompletionBlockLogInWithStaticStringLogsMessage() {
+    func testCompletionBlockLogInWithStaticStringLogsMessage() throws {
+        try AvailabilityChecks.skipIfCompiler63OrLater() // contains explanatory comment
         self.identityManager.mockLogInResult = .success((Self.mockLoggedInInfo, true))
 
         waitUntil { completed in
@@ -301,9 +401,10 @@ class ExistingUserPurchasesLogInTests: BasePurchasesLogInTests {
 
         waitUntil { completed in
             self.purchases.logIn(newAppUserID) { customerInfo, _, _ in
-                // since we're using a mocked identity manager, we need to manually call
-                // customer info manager to update the customer info and trigger an actual
+                // since we're using a mocked identity manager, we need to manually switch the current
+                // user and call customer info manager to update the customer info and trigger an actual
                 // call in the monitorChanges observation
+                self.identityManager.mockAppUserID = newAppUserID
                 self.customerInfoManager.cache(customerInfo: customerInfo!, appUserID: newAppUserID)
                 completed()
             }
@@ -321,9 +422,10 @@ class ExistingUserPurchasesLogInTests: BasePurchasesLogInTests {
 
         waitUntil { completed in
             self.purchases.logIn(newAppUserID) { customerInfo, _, _ in
-                // since we're using a mocked identity manager, we need to manually call
-                // customer info manager to update the customer info and trigger an actual
+                // since we're using a mocked identity manager, we need to manually switch the current
+                // user and call customer info manager to update the customer info and trigger an actual
                 // call in the monitorChanges observation
+                self.identityManager.mockAppUserID = newAppUserID
                 self.customerInfoManager.cache(customerInfo: customerInfo!, appUserID: newAppUserID)
                 completed()
             }
@@ -343,9 +445,10 @@ class ExistingUserPurchasesLogInTests: BasePurchasesLogInTests {
 
         waitUntil { completed in
             self.purchases.logIn(newAppUserID) { customerInfo, _, _ in
-                // since we're using a mocked identity manager, we need to manually call
-                // customer info manager to update the customer info and trigger an actual
+                // since we're using a mocked identity manager, we need to manually switch the current
+                // user and call customer info manager to update the customer info and trigger an actual
                 // call in the monitorChanges observation
+                self.identityManager.mockAppUserID = newAppUserID
                 self.customerInfoManager.cache(customerInfo: customerInfo!, appUserID: newAppUserID)
                 completed()
             }

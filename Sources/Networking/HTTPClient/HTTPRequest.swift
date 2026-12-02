@@ -19,69 +19,19 @@ struct HTTPRequest {
     typealias Headers = [String: String]
 
     var method: Method
-    var path: HTTPRequestPath
+    var path: HTTPRequest.Path
+    /// Headers that are specific to this request.
+    /// These override default and path headers, and their final values are included when computing header signatures.
+    let additionalHeaders: Headers
     /// If present, this will be used by the server to compute a checksum of the response signed with a private key.
     var nonce: Data?
     /// Whether or not this request should be retried by the HTTPClient for certain status codes.
     var isRetryable: Bool
 
-    init(
-        method: Method,
-        path: HTTPRequest.Path,
-        nonce: Data? = nil,
-        isRetryable: Bool = false
-    ) {
-        self.init(method: method, requestPath: path, nonce: nonce, isRetryable: isRetryable)
-    }
-
-    init(
-        method: Method,
-        path: HTTPRequest.FeatureEventsPath,
-        nonce: Data? = nil,
-        isRetryable: Bool = false
-    ) {
-        self.init(method: method, requestPath: path, nonce: nonce, isRetryable: isRetryable)
-    }
-
-    init(
-        method: Method,
-        path: HTTPRequest.FallbackPath,
-        nonce: Data? = nil,
-        isRetryable: Bool = false
-    ) {
-        self.init(method: method, requestPath: path, nonce: nonce, isRetryable: isRetryable)
-    }
-
-    init(
-        method: Method,
-        path: HTTPRequest.DiagnosticsPath,
-        nonce: Data? = nil,
-        isRetryable: Bool = false
-    ) {
-        self.init(method: method, requestPath: path, nonce: nonce, isRetryable: isRetryable)
-    }
-
-    init(
-        method: Method,
-        path: HTTPRequest.WebBillingPath,
-        nonce: Data? = nil,
-        isRetryable: Bool = false
-    ) {
-        self.init(method: method, requestPath: path, nonce: nonce, isRetryable: isRetryable)
-    }
-
-    init(
-        method: Method,
-        path: HTTPRequest.AdPath,
-        nonce: Data? = nil,
-        isRetryable: Bool = false
-    ) {
-        self.init(method: method, requestPath: path, nonce: nonce, isRetryable: isRetryable)
-    }
-
     internal init(
         method: Method,
-        requestPath: HTTPRequestPath,
+        path: HTTPRequest.Path,
+        additionalHeaders: Headers = [:],
         nonce: Data? = nil,
         isRetryable: Bool = false
     ) {
@@ -89,7 +39,8 @@ struct HTTPRequest {
                "Invalid nonce: \(nonce?.description ?? "")")
 
         self.method = method
-        self.path = requestPath
+        self.path = path
+        self.additionalHeaders = additionalHeaders
         self.nonce = nonce
         self.isRetryable = isRetryable
     }
@@ -126,6 +77,32 @@ extension HTTPRequest.Method {
         switch self {
         case .get: return "GET"
         case .post: return "POST"
+        }
+    }
+
+}
+
+extension HTTPRequest.Headers {
+
+    /// The credential from a `Bearer` or `DPoP` authorization header: the API key or an IAM access token.
+    var authorizationCredential: String? {
+        guard let value = authorizationValue else { return nil }
+        guard let firstSpaceIndex = value.firstIndex(of: " ") else { return nil }
+        guard Self.credentialSchemes.contains(String(value[..<firstSpaceIndex])) else { return nil }
+
+        let afterSpace = value.index(after: firstSpaceIndex)
+        return String(value[afterSpace...])
+    }
+
+    // DPoP-bound access tokens use the `DPoP` scheme (RFC 9449 section 7.1)
+    private static let credentialSchemes: Set<String> = ["Bearer", "DPoP"]
+
+    var authorizationValue: String? {
+        get {
+            return self[HTTPClient.RequestHeader.authorization.rawValue]
+        }
+        set {
+            self[HTTPClient.RequestHeader.authorization.rawValue] = newValue
         }
     }
 

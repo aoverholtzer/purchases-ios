@@ -17,6 +17,8 @@
 @available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 protocol PaywallPurchasesType: Sendable {
 
+    var appUserID: String { get }
+
     var purchasesAreCompletedBy: PurchasesAreCompletedBy { get }
 
     /// Returns the preferred locales, including the locale override if set.
@@ -40,6 +42,8 @@ protocol PaywallPurchasesType: Sendable {
 
     var cachedOfferings: Offerings? { get }
 
+    var configuredStoreEnvironment: ConfiguredStoreEnvironment { get }
+
 #if !os(tvOS)
     @Sendable
     func workflow(forOfferingIdentifier offeringID: String) async throws -> WorkflowDataResult
@@ -51,8 +55,28 @@ protocol PaywallPurchasesType: Sendable {
     func purchase(
         package: Package,
         promotionalOffer: PromotionalOffer?,
-        paywallEvent: PaywallEvent?
+        paywallEvent: PaywallEvent?,
+        presentationContext: PresentationContext?
     ) async throws -> PurchaseResultData
+
+    /// Only to be called when the customer has deliberately asked to buy: Apple's disclosure notice is shown
+    /// and an external purchase token may be minted, which Apple expects a report for.
+    @Sendable
+    func startHostedCheckout(package: Package,
+                             paywallEvent: PaywallEvent?,
+                             previousSession: HostedCheckoutSession?) async -> HostedCheckoutStartResult
+
+    /// Whether web purchase links opened in the browser go through Apple's external purchase flow first.
+    var useExternalPurchaseCustomLinks: Bool { get }
+
+    /// Only to be called when the customer has deliberately asked to buy: Apple's disclosure notice is shown
+    /// and an external purchase token may be minted, which Apple expects a report for.
+    @Sendable
+    func prepareExternalPurchaseLink() async -> ExternalPurchaseLinkResult
+
+    @Sendable
+    func pollHostedCheckout(sessionID: HostedCheckoutSessionID) async -> (result: HostedCheckoutPollResult,
+                                                                          customerInfo: CustomerInfo?)
 
     @Sendable
     func restorePurchases() async throws -> CustomerInfo

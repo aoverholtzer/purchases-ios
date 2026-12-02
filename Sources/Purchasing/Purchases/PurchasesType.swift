@@ -41,8 +41,7 @@ public protocol PurchasesType: AnyObject {
     var storeFrontCountryCode: String? { get }
 
     /**
-     * The ``appUserID`` used by ``Purchases``.
-     * If not passed on initialization this will be generated and cached by ``Purchases``.
+     * Returns `true` if the current RevenueCat user is anonymous, `false` otherwise.
      */
     var isAnonymous: Bool { get }
 
@@ -1010,6 +1009,22 @@ public protocol PurchasesType: AnyObject {
         )
 
         /**
+         * Spends virtual currencies
+         *
+         * - Parameter amounts: A dictionary key by ``VirtualCurrency`` codes with values corresponding
+         * to the amount of that currency to spend. Values must be positive non-zero numbers. Negative values will
+         * be interpreted as positive. Zero values are ignored.
+         * - Parameter reference: An app-specified string to refer to this transaction
+         * - Parameter completion: The callback that is invoked with the request is complete
+         * - Warning: Using this method requires enabling IAM.
+         */
+        @objc
+        @_spi(Internal)
+        func spendVirtualCurrencies(amounts: [String: Int],
+                                    reference: String?,
+                                    completion: @escaping (VirtualCurrencies?, PublicError?) -> Void)
+
+        /**
          * The currently cached ``VirtualCurrencies`` if one is available.
          * This is synchronous, and therefore useful for contexts where an app needs a `VirtualCurrencies`
          * right away without waiting for a callback, like a SwiftUI view.
@@ -1242,7 +1257,7 @@ public protocol PurchasesSwiftType: AnyObject {
      *
      * - Throws: An error of type ``ErrorCode`` is thrown if a failure occurs while handling the purchase.
      *
-     * - Returns: A ``StoreTransaction`` if there was a transacton found and handled for the provided product ID.
+     * - Returns: A ``StoreTransaction`` if there was a transaction found and handled for the provided product ID.
      *
      * - Important: This should only be used if you are processing transactions directly within your app, configuring
      * the SDK by passing ``PurchasesAreCompletedBy/myApp`` to `purchasesAreCompletedBy`: in

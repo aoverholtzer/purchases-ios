@@ -14,14 +14,24 @@
 import Combine
 import Foundation
 import Nimble
-@testable @_spi(Internal) import RevenueCat
+@testable @_spi(Internal) @_spi(Experimental) import RevenueCat
 import StoreKit
 import XCTest
+
+#if canImport(UIKit) && !os(watchOS)
+import UIKit
+#endif
+
+#if canImport(AppKit) && !targetEnvironment(macCatalyst)
+import AppKit
+#endif
 
 @available(iOS 15.0, tvOS 15.0, watchOS 8.0, macOS 12.0, *)
 class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOrchestratorTests {
 
     override class var storeKitVersion: StoreKitVersion { .storeKit2 }
+
+    private var mockStoreKit2ProductPurchaser: MockStoreKit2ProductPurchaser!
 
     override func setUp() async throws {
         try AvailabilityChecks.iOS16APIAvailableOrSkipTest()
@@ -43,14 +53,30 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
         self.backend.stubbedPostReceiptResult = .success(mockCustomerInfo)
 
         let transaction = try await createTransaction(finished: true)
+        let sk2Transaction = try XCTUnwrap(transaction.sk2Transaction)
         let product = try await self.fetchSk2Product()
+
+        let shouldMockSecondPurchase = AvailabilityChecks.activeRepurchaseWithSKTestNeedsWorkaround
+        if shouldMockSecondPurchase {
+            // On iOS 27, repurchasing the same active subscription can hang in StoreKit's confirmation path because
+            // the test host has no usable presentation scene. This StoreKitTest regression is tracked in
+            // https://github.com/RevenueCat/purchases-ios/pull/7742. Therefore, mock the second purchase; this test
+            // verifies receipt posting, while the transaction and JWS still come from the first real purchase.
+            self.mockStoreKit2ProductPurchaser = MockStoreKit2ProductPurchaser()
+            self.mockStoreKit2ProductPurchaser.stubbedPurchaseResult = .init(
+                .success(.success(.verified(sk2Transaction)))
+            )
+            self.setUpOrchestrator(storeKit2ProductPurchaser: self.mockStoreKit2ProductPurchaser)
+            self.setUpStoreKit2Listener()
+        }
+        self.mockStoreKit2TransactionListener?.mockTransaction = .init(sk2Transaction)
+        self.mockStoreKit2TransactionListener?.mockJWSToken = transaction.jwsRepresentation!
+
         let package = Package(identifier: "package",
                               packageType: .monthly,
                               storeProduct: StoreProduct(sk2Product: product),
                               offeringIdentifier: "offering",
                               webCheckoutUrl: nil)
-        mockStoreKit2TransactionListener?.mockTransaction = .init(transaction.sk2Transaction)
-        mockStoreKit2TransactionListener?.mockJWSToken = transaction.jwsRepresentation!
 
         _ = try await orchestrator.purchase(sk2Product: product,
                                             package: package,
@@ -60,6 +86,9 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
                                             billingPlanType: nil,
                                             promotionalOfferOptions: nil)
 
+        if shouldMockSecondPurchase {
+            expect(self.mockStoreKit2ProductPurchaser.invokedPurchaseCount) == 1
+        }
         expect(self.backend.invokedPostReceiptDataCount) == 1
         expect(self.backend.invokedPostReceiptData).to(beTrue())
         expect(self.backend.invokedPostReceiptDataParameters?.data) == .jws(transaction.jwsRepresentation!)
@@ -172,15 +201,19 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
     }
 
     #if swift(>=5.9)
-    @available(iOS 17.0, tvOS 17.0, watchOS 10.0, macOS 14.0, *)
-    func testPurchaseSK2CancelledWithSimulatedError() async throws {
+    @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
+    func testPurchaseSK2CancelledWithPurchaseResult() async throws {
         try AvailabilityChecks.iOS17APIAvailableOrSkipTest()
 
-        try await self.testSession.setSimulatedError(.generic(.userCancelled), forAPI: .purchase)
+        // StoreKitTest on iOS 27 throws .unknown when configured to simulate .userCancelled.
+        // Inject the result at the purchaser boundary to test the orchestrator's cancellation handling.
+        self.mockStoreKit2ProductPurchaser = MockStoreKit2ProductPurchaser()
+        self.mockStoreKit2ProductPurchaser.stubbedPurchaseResult = .init(.success(.userCancelled))
+        self.setUpOrchestrator(storeKit2ProductPurchaser: self.mockStoreKit2ProductPurchaser)
+        self.setUpStoreKit2Listener()
 
         self.customerInfoManager.stubbedCustomerInfoResult = .success(self.mockCustomerInfo)
         self.backend.stubbedPostReceiptResult = .success(self.mockCustomerInfo)
-        self.mockStoreKit2TransactionListener?.mockCancelled = true
 
         let product = try await self.fetchSk2Product()
 
@@ -192,6 +225,7 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
                                                                                   billingPlanType: nil,
                                                                                   promotionalOfferOptions: nil)
 
+        expect(self.mockStoreKit2ProductPurchaser.invokedPurchaseCount) == 1
         expect(self.mockStoreKit2TransactionListener?.invokedHandle) == true
         let purchaseResult = try XCTUnwrap(
             self.mockStoreKit2TransactionListener?.invokedHandleParameters?.purchaseResult.value)
@@ -209,6 +243,38 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
         expect(cancelled) == true
         expect(self.backend.invokedPostReceiptData) == false
     }
+
+    @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
+    func testPurchaseSK2CancelledWithThrownStoreKitError() async throws {
+        try AvailabilityChecks.iOS17APIAvailableOrSkipTest()
+
+        self.mockStoreKit2ProductPurchaser = MockStoreKit2ProductPurchaser()
+        self.mockStoreKit2ProductPurchaser.stubbedPurchaseResult = .init(.failure(StoreKitError.userCancelled))
+        self.setUpOrchestrator(storeKit2ProductPurchaser: self.mockStoreKit2ProductPurchaser)
+        self.setUpStoreKit2Listener()
+
+        self.customerInfoManager.stubbedCustomerInfoResult = .success(self.mockCustomerInfo)
+        self.backend.stubbedPostReceiptResult = .success(self.mockCustomerInfo)
+
+        let product = try await self.fetchSk2Product()
+        let (transaction, info, cancelled) = try await self.orchestrator.purchase(
+            sk2Product: product,
+            package: nil,
+            promotionalOffer: nil,
+            winBackOffer: nil,
+            introductoryOfferEligibilityJWS: nil,
+            billingPlanType: nil,
+            promotionalOfferOptions: nil
+        )
+
+        expect(self.mockStoreKit2ProductPurchaser.invokedPurchaseCount) == 1
+        expect(self.mockStoreKit2TransactionListener?.invokedHandle) == false
+        expect(transaction).to(beNil())
+        expect(info) === self.mockCustomerInfo
+        expect(cancelled) == true
+        expect(self.backend.invokedPostReceiptData) == false
+    }
+
     #endif
 
     // MARK: - Purchasing, StoreKit 2 only
@@ -280,7 +346,6 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
         mockTransactionFetcher.stubbedReceipt = receipt
 
         let product = try await fetchSk2Product()
-        self.productsManager.stubbedSk2StoreProductsResult = .success([product])
         let result = try await orchestrator.purchase(
             sk2Product: product,
             package: nil,
@@ -302,6 +367,143 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
     }
 
     // MARK: - PurchaseParams
+
+    #if canImport(UIKit) && !os(watchOS)
+    @available(iOS 17.0, macCatalyst 17.0, tvOS 17.0, visionOS 1.0, *)
+    func testPurchaseWithPurchaseParamsForwardsConfirmInSceneToProductPurchaser() async throws {
+        try AvailabilityChecks.iOS17APIAvailableOrSkipTest()
+
+        let product = try await self.fetchSk2Product()
+
+        guard let scene = await UIScene.mock() else {
+            fail("Failed to create UIScene mock")
+            return
+        }
+
+        self.mockStoreKit2ProductPurchaser = MockStoreKit2ProductPurchaser()
+        self.setUpOrchestrator(storeKit2ProductPurchaser: self.mockStoreKit2ProductPurchaser)
+        self.setUpStoreKit2Listener()
+        self.customerInfoManager.stubbedCustomerInfoResult = .success(self.mockCustomerInfo)
+
+        let params = PurchaseParams.Builder(product: StoreProduct(sk2Product: product))
+            .with(confirmInScene: scene)
+            .build()
+
+        _ = await withCheckedContinuation { continuation in
+            self.orchestrator.purchase(
+                params: params, trackDiagnostics: false
+            ) { transaction, customerInfo, error, userCancelled in
+                continuation.resume(returning: (transaction, customerInfo, error, userCancelled))
+            }
+        }
+
+        expect(self.mockStoreKit2ProductPurchaser.invokedPurchaseCount) == 1
+        expect(self.mockStoreKit2ProductPurchaser.receivedPresentationContext?.scene).to(equal(scene))
+    }
+    #endif
+
+    #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+    @available(macOS 15.2, *)
+    func testPurchaseWithPurchaseParamsForwardsConfirmInWindowToProductPurchaser() async throws {
+        try AvailabilityChecks.macOS15_2APIAvailableOrSkipTest()
+
+        let product = try await self.fetchSk2Product()
+
+        guard let window = await NSWindow.mock() else {
+            fail("Failed to create NSWindow mock")
+            return
+        }
+
+        self.mockStoreKit2ProductPurchaser = MockStoreKit2ProductPurchaser()
+        self.setUpOrchestrator(storeKit2ProductPurchaser: self.mockStoreKit2ProductPurchaser)
+        self.setUpStoreKit2Listener()
+        self.customerInfoManager.stubbedCustomerInfoResult = .success(self.mockCustomerInfo)
+
+        let params = PurchaseParams.Builder(product: StoreProduct(sk2Product: product))
+            .with(confirmInWindow: window)
+            .build()
+
+        _ = await withCheckedContinuation { continuation in
+            self.orchestrator.purchase(
+                params: params, trackDiagnostics: false
+            ) { transaction, customerInfo, error, userCancelled in
+                continuation.resume(returning: (transaction, customerInfo, error, userCancelled))
+            }
+        }
+
+        expect(self.mockStoreKit2ProductPurchaser.invokedPurchaseCount) == 1
+        expect(self.mockStoreKit2ProductPurchaser.receivedPresentationContext?.window).to(equal(window))
+    }
+    #endif
+
+    // Seats are only supported when compiled with Xcode 27.3+ (Swift 6.4.4). On earlier compilers,
+    // PurchaseParamsValidator rejects them before the purchase starts (see PurchaseParamsValidatorTests).
+    #if compiler(>=6.4.4)
+    @available(iOS 16.0, tvOS 16.0, watchOS 9.0, macOS 13.0, *)
+    func testPurchaseWithPurchaseParamsPassesProductAndSeatsToProductPurchaser() async throws {
+        try AvailabilityChecks.iOS16APIAvailableOrSkipTest()
+
+        let product = try await self.fetchSk2Product()
+
+        self.mockStoreKit2ProductPurchaser = MockStoreKit2ProductPurchaser()
+        self.setUpOrchestrator(storeKit2ProductPurchaser: self.mockStoreKit2ProductPurchaser)
+        self.setUpStoreKit2Listener()
+        self.customerInfoManager.stubbedCustomerInfoResult = .success(self.mockCustomerInfo)
+
+        let params = PurchaseParams.Builder(product: StoreProduct(sk2Product: product))
+            .with(seats: 10)
+            .build()
+
+        _ = await withCheckedContinuation { continuation in
+            self.orchestrator.purchase(
+                params: params, trackDiagnostics: false
+            ) { transaction, customerInfo, error, userCancelled in
+                continuation.resume(returning: (transaction, customerInfo, error, userCancelled))
+            }
+        }
+
+        expect(self.mockStoreKit2ProductPurchaser.invokedPurchaseCount) == 1
+        let receivedProduct = try XCTUnwrap(self.mockStoreKit2ProductPurchaser.receivedProduct as? SK2Product)
+        expect(receivedProduct) == product
+        let receivedOptions = try XCTUnwrap(self.mockStoreKit2ProductPurchaser.receivedOptions)
+        expect(receivedOptions).to(contain(.seats(10)))
+    }
+
+    @available(iOS 16.0, tvOS 16.0, watchOS 9.0, macOS 13.0, *)
+    func testPurchaseWithPackagePurchaseParamsPassesProductAndSeatsToProductPurchaser() async throws {
+        try AvailabilityChecks.iOS16APIAvailableOrSkipTest()
+
+        let product = try await self.fetchSk2Product()
+        let package = Package(identifier: "package",
+                              packageType: .monthly,
+                              storeProduct: StoreProduct(sk2Product: product),
+                              offeringIdentifier: "offering",
+                              webCheckoutUrl: nil)
+
+        self.mockStoreKit2ProductPurchaser = MockStoreKit2ProductPurchaser()
+        self.setUpOrchestrator(storeKit2ProductPurchaser: self.mockStoreKit2ProductPurchaser)
+        self.setUpStoreKit2Listener()
+        self.customerInfoManager.stubbedCustomerInfoResult = .success(self.mockCustomerInfo)
+
+        let params = PurchaseParams.Builder(package: package)
+            .with(seats: 10)
+            .build()
+
+        _ = await withCheckedContinuation { continuation in
+            self.orchestrator.purchase(
+                params: params, trackDiagnostics: false
+            ) { transaction, customerInfo, error, userCancelled in
+                continuation.resume(returning: (transaction, customerInfo, error, userCancelled))
+            }
+        }
+
+        expect(self.mockStoreKit2ProductPurchaser.invokedPurchaseCount) == 1
+        let receivedProduct = try XCTUnwrap(self.mockStoreKit2ProductPurchaser.receivedProduct as? SK2Product)
+        expect(receivedProduct) == product
+        let receivedOptions = try XCTUnwrap(self.mockStoreKit2ProductPurchaser.receivedOptions)
+        expect(receivedOptions).to(contain(.seats(10)))
+    }
+    #endif
 
     func testPurchaseWithPurchaseParamsPostsReceipt() async throws {
         self.backend.stubbedPostReceiptResult = .success(mockCustomerInfo)
@@ -718,10 +920,10 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
 
         self.backend.stubbedPostReceiptResult = .success(mockCustomerInfo)
 
-        let transaction = try await createTransaction(finished: true)
-        let product = try await self.fetchSk2Product()
+        let transaction = try await createTransaction(productID: Self.consumableProductId, finished: true)
+        let product = try await self.fetchSk2Product(Self.consumableProductId)
         let package = Package(identifier: "package",
-                              packageType: .monthly,
+                              packageType: .custom,
                               storeProduct: StoreProduct(sk2Product: product),
                               offeringIdentifier: "offering",
                               webCheckoutUrl: nil)
@@ -951,6 +1153,29 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
         expect(self.customerInfoManager.invokedCacheCustomerInfoParameters?.appUserID) == Self.mockUserID
         expect(self.customerInfoManager.invokedCacheCustomerInfoParameters?.info) === self.mockCustomerInfo
         expect(notificationCount) == 1
+    }
+
+    func testSK2TransactionListenerCachesCustomerInfoForUserThatPostedReceiptIfUserChanges() async throws {
+        self.setUpStoreKit2Listener()
+
+        self.customerInfoManager.stubbedCachedCustomerInfoResult = self.mockCustomerInfo
+        self.backend.stubbedPostReceiptResult = .success(self.mockCustomerInfo)
+
+        // Simulates `logIn` finishing while the receipt is being posted.
+        let newUserID = "new_user_id"
+        self.backend.onPostReceipt = { [currentUserProvider = self.currentUserProvider!] in
+            currentUserProvider.mockAppUserID = newUserID
+        }
+
+        try await self.orchestrator.storeKit2TransactionListener(
+            self.mockStoreKit2TransactionListener!,
+            updatedTransaction: MockStoreTransaction()
+        )
+
+        expect(self.backend.invokedPostReceiptDataParameters?.appUserID) == Self.mockUserID
+        expect(self.customerInfoManager.invokedCacheCustomerInfo) == true
+        expect(self.customerInfoManager.invokedCacheCustomerInfoParameters?.appUserID) == Self.mockUserID
+        expect(self.currentUserProvider.currentAppUserID) == newUserID
     }
 
     func testSK2PurchaseLogsWarningIfNoErrorsReturnedAndTransactionExpirationDateIsInPast() async throws {
@@ -1720,6 +1945,457 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
         ) == "test_offering"
     }
 
+    func testQueueTransactionWaitsForInFlightPurchaseReceiptPostForSameProduct() async throws {
+        self.setUpStoreKit2Listener()
+
+        self.customerInfoManager.stubbedCustomerInfoResult = .success(self.mockCustomerInfo)
+        self.customerInfoManager.stubbedCachedCustomerInfoResult = self.mockCustomerInfo
+        self.backend.stubbedPostReceiptResult = .success(self.mockCustomerInfo)
+        self.mockStoreKit2TransactionListener?.mockResult = .init(nil)
+
+        let product = try await self.fetchSk2Product(Self.consumableProductId)
+        let package = Package(
+            identifier: "package",
+            packageType: .custom,
+            storeProduct: StoreProduct(sk2Product: product),
+            offeringIdentifier: "offering",
+            webCheckoutUrl: nil
+        )
+
+        // Defer the purchase-initiated receipt post so it stays in flight while we trigger the queue post.
+        let gate = MockAsyncGate()
+        self.backend.deferredPostReceiptCompletionGate.value = gate
+
+        let purchaseTask = Task {
+            try await self.orchestrator.purchase(
+                sk2Product: product,
+                package: package,
+                promotionalOffer: nil,
+                winBackOffer: nil,
+                introductoryOfferEligibilityJWS: nil,
+                billingPlanType: nil,
+                promotionalOfferOptions: nil
+            )
+        }
+
+        // Wait until the purchase post has reached the backend (the in-flight purchase task is
+        // registered synchronously when `purchase()` is called, and is now blocked on this post).
+        await expect(self.backend.invokedPostReceiptDataCount).toEventually(equal(1))
+        expect(self.backend.invokedPostReceiptDataParametersList.first?.postReceiptSource.initiationSource) == .purchase
+
+        // A queue transaction for the same product arrives while the purchase post is still in flight.
+        let queueTransaction = MockStoreTransaction(productIdentifier: product.id, reason: .purchase)
+        let queueTask = Task {
+            try await self.orchestrator.storeKit2TransactionListener(
+                self.mockStoreKit2TransactionListener!,
+                updatedTransaction: queueTransaction
+            )
+        }
+
+        // The queue post must not happen until the purchase post finishes.
+        await expect(self.backend.invokedPostReceiptDataCount).toNever(equal(2), until: .milliseconds(300))
+
+        // Releasing the purchase post lets the purchase finish, which unblocks the queue post.
+        gate.open()
+
+        _ = try await purchaseTask.value
+        try await queueTask.value
+
+        let sources = self.backend.invokedPostReceiptDataParametersList.map {
+            $0.postReceiptSource.initiationSource
+        }
+        expect(sources) == [.purchase, .queue]
+
+        // The whole point of the ordering: the post that reaches the backend first is the attributed one.
+        expect(
+            self.backend.invokedPostReceiptDataParametersList.first?
+                .transactionData.presentedOfferingContext?.offeringIdentifier
+        ) == "offering"
+    }
+
+    func testQueueTransactionDoesNotWaitForInFlightPurchaseOfDifferentProduct() async throws {
+        self.setUpStoreKit2Listener()
+
+        self.customerInfoManager.stubbedCustomerInfoResult = .success(self.mockCustomerInfo)
+        self.customerInfoManager.stubbedCachedCustomerInfoResult = self.mockCustomerInfo
+        self.backend.stubbedPostReceiptResult = .success(self.mockCustomerInfo)
+        self.mockStoreKit2TransactionListener?.mockResult = .init(nil)
+
+        let product = try await self.fetchSk2Product(Self.consumableProductId)
+        let package = Package(
+            identifier: "package",
+            packageType: .custom,
+            storeProduct: StoreProduct(sk2Product: product),
+            offeringIdentifier: "offering",
+            webCheckoutUrl: nil
+        )
+
+        // Keep the purchase-initiated receipt post in flight for the whole test.
+        let gate = MockAsyncGate()
+        self.backend.deferredPostReceiptCompletionGate.value = gate
+
+        let purchaseTask = Task {
+            try await self.orchestrator.purchase(
+                sk2Product: product,
+                package: package,
+                promotionalOffer: nil,
+                winBackOffer: nil,
+                introductoryOfferEligibilityJWS: nil,
+                billingPlanType: nil,
+                promotionalOfferOptions: nil
+            )
+        }
+
+        await expect(self.backend.invokedPostReceiptDataCount).toEventually(equal(1))
+
+        // A queue transaction for a different product isn't held back by the in-flight purchase.
+        let queueTransaction = MockStoreTransaction(
+            productIdentifier: Self.testProductId,
+            reason: .purchase
+        )
+        let queueTask = Task {
+            try await self.orchestrator.storeKit2TransactionListener(
+                self.mockStoreKit2TransactionListener!,
+                updatedTransaction: queueTransaction
+            )
+        }
+
+        // It posts while the purchase post is still gated.
+        await expect(self.backend.invokedPostReceiptDataCount).toEventually(equal(2))
+        try await queueTask.value
+
+        expect(
+            self.backend.invokedPostReceiptDataParametersList.last?.postReceiptSource.initiationSource
+        ) == .queue
+
+        gate.open()
+        _ = try await purchaseTask.value
+    }
+
+    func testQueueRenewalDoesNotWaitForInFlightPurchaseOfSameProduct() async throws {
+        self.setUpStoreKit2Listener()
+
+        self.customerInfoManager.stubbedCustomerInfoResult = .success(self.mockCustomerInfo)
+        self.customerInfoManager.stubbedCachedCustomerInfoResult = self.mockCustomerInfo
+        self.backend.stubbedPostReceiptResult = .success(self.mockCustomerInfo)
+        self.mockStoreKit2TransactionListener?.mockResult = .init(nil)
+
+        let product = try await self.fetchSk2Product(Self.consumableProductId)
+        let package = Package(
+            identifier: "package",
+            packageType: .custom,
+            storeProduct: StoreProduct(sk2Product: product),
+            offeringIdentifier: "offering",
+            webCheckoutUrl: nil
+        )
+
+        // Keep the purchase-initiated receipt post in flight for the whole test.
+        let gate = MockAsyncGate()
+        self.backend.deferredPostReceiptCompletionGate.value = gate
+
+        let purchaseTask = Task {
+            try await self.orchestrator.purchase(
+                sk2Product: product,
+                package: package,
+                promotionalOffer: nil,
+                winBackOffer: nil,
+                introductoryOfferEligibilityJWS: nil,
+                billingPlanType: nil,
+                promotionalOfferOptions: nil
+            )
+        }
+
+        await expect(self.backend.invokedPostReceiptDataCount).toEventually(equal(1))
+
+        // A renewal is never attributed, so there is nothing to order it behind.
+        let queueTransaction = MockStoreTransaction(productIdentifier: product.id, reason: .renewal)
+        let queueTask = Task {
+            try await self.orchestrator.storeKit2TransactionListener(
+                self.mockStoreKit2TransactionListener!,
+                updatedTransaction: queueTransaction
+            )
+        }
+
+        // It posts while the purchase post is still gated.
+        await expect(self.backend.invokedPostReceiptDataCount).toEventually(equal(2))
+        try await queueTask.value
+
+        expect(
+            self.backend.invokedPostReceiptDataParametersList.last?.postReceiptSource.initiationSource
+        ) == .queue
+
+        gate.open()
+        _ = try await purchaseTask.value
+    }
+
+    func testQueueTransactionWithUnknownReasonWaitsForInFlightPurchaseOfSameProduct() async throws {
+        self.setUpStoreKit2Listener()
+
+        self.customerInfoManager.stubbedCustomerInfoResult = .success(self.mockCustomerInfo)
+        self.customerInfoManager.stubbedCachedCustomerInfoResult = self.mockCustomerInfo
+        self.backend.stubbedPostReceiptResult = .success(self.mockCustomerInfo)
+        self.mockStoreKit2TransactionListener?.mockResult = .init(nil)
+
+        let product = try await self.fetchSk2Product(Self.consumableProductId)
+        let package = Package(
+            identifier: "package",
+            packageType: .custom,
+            storeProduct: StoreProduct(sk2Product: product),
+            offeringIdentifier: "offering",
+            webCheckoutUrl: nil
+        )
+
+        let gate = MockAsyncGate()
+        self.backend.deferredPostReceiptCompletionGate.value = gate
+
+        let purchaseTask = Task {
+            try await self.orchestrator.purchase(
+                sk2Product: product,
+                package: package,
+                promotionalOffer: nil,
+                winBackOffer: nil,
+                introductoryOfferEligibilityJWS: nil,
+                billingPlanType: nil,
+                promotionalOfferOptions: nil
+            )
+        }
+
+        await expect(self.backend.invokedPostReceiptDataCount).toEventually(equal(1))
+
+        // A `nil` reason (i.e. iOS < 17) can still be a purchase, so it keeps waiting.
+        let queueTransaction = MockStoreTransaction(productIdentifier: product.id, reason: nil)
+        let queueTask = Task {
+            try await self.orchestrator.storeKit2TransactionListener(
+                self.mockStoreKit2TransactionListener!,
+                updatedTransaction: queueTransaction
+            )
+        }
+
+        await expect(self.backend.invokedPostReceiptDataCount).toNever(equal(2), until: .milliseconds(300))
+
+        gate.open()
+
+        _ = try await purchaseTask.value
+        try await queueTask.value
+
+        let sources = self.backend.invokedPostReceiptDataParametersList.map {
+            $0.postReceiptSource.initiationSource
+        }
+        expect(sources) == [.purchase, .queue]
+    }
+
+    func testQueueTransactionPostsAfterInFlightPurchaseFails() async throws {
+        self.setUpStoreKit2Listener()
+
+        self.customerInfoManager.stubbedCustomerInfoResult = .success(self.mockCustomerInfo)
+        self.customerInfoManager.stubbedCachedCustomerInfoResult = self.mockCustomerInfo
+        self.mockStoreKit2TransactionListener?.mockResult = .init(nil)
+
+        // The purchase-initiated post fails. The queue-initiated one that follows succeeds.
+        let stubbedError: BackendError = .networkError(
+            .errorResponse(.init(code: .invalidAPIKey,
+                                 originalCode: BackendErrorCode.invalidAPIKey.rawValue,
+                                 message: nil),
+                           400)
+        )
+        self.backend.stubbedPostReceiptResult = .failure(stubbedError)
+
+        let product = try await self.fetchSk2Product(Self.consumableProductId)
+        let package = Package(
+            identifier: "package",
+            packageType: .custom,
+            storeProduct: StoreProduct(sk2Product: product),
+            offeringIdentifier: "offering",
+            webCheckoutUrl: nil
+        )
+
+        let gate = MockAsyncGate()
+        self.backend.deferredPostReceiptCompletionGate.value = gate
+
+        let purchaseTask = Task {
+            try await self.orchestrator.purchase(
+                sk2Product: product,
+                package: package,
+                promotionalOffer: nil,
+                winBackOffer: nil,
+                introductoryOfferEligibilityJWS: nil,
+                billingPlanType: nil,
+                promotionalOfferOptions: nil
+            )
+        }
+
+        await expect(self.backend.invokedPostReceiptDataCount).toEventually(equal(1))
+
+        let queueTransaction = MockStoreTransaction(productIdentifier: product.id, reason: .purchase)
+        let queueTask = Task {
+            try await self.orchestrator.storeKit2TransactionListener(
+                self.mockStoreKit2TransactionListener!,
+                updatedTransaction: queueTransaction
+            )
+        }
+
+        self.backend.stubbedPostReceiptResult = .success(self.mockCustomerInfo)
+        gate.open()
+
+        // A failed purchase must not prevent the queue transaction from being posted.
+        let purchaseResult = await purchaseTask.result
+        expect { try purchaseResult.get() }.to(throwError())
+        try await queueTask.value
+
+        let sources = self.backend.invokedPostReceiptDataParametersList.map {
+            $0.postReceiptSource.initiationSource
+        }
+        expect(sources) == [.purchase, .queue]
+    }
+
+    func testQueueTransactionPostsWithoutWaitingWhenNoPurchaseIsInFlight() async throws {
+        self.setUpStoreKit2Listener()
+
+        self.customerInfoManager.stubbedCachedCustomerInfoResult = self.mockCustomerInfo
+        self.backend.stubbedPostReceiptResult = .success(self.mockCustomerInfo)
+
+        let queueTransaction = MockStoreTransaction(
+            productIdentifier: Self.testProductId,
+            reason: .purchase
+        )
+        try await self.orchestrator.storeKit2TransactionListener(
+            self.mockStoreKit2TransactionListener!,
+            updatedTransaction: queueTransaction
+        )
+
+        expect(self.backend.invokedPostReceiptDataCount) == 1
+        expect(
+            self.backend.invokedPostReceiptDataParametersList.first?.postReceiptSource.initiationSource
+        ) == .queue
+    }
+
+    func testCancellingCallerStillPostsPurchaseReceiptBeforeQueueTransaction() async throws {
+        self.setUpStoreKit2Listener()
+
+        self.customerInfoManager.stubbedCustomerInfoResult = .success(self.mockCustomerInfo)
+        self.customerInfoManager.stubbedCachedCustomerInfoResult = self.mockCustomerInfo
+        self.backend.stubbedPostReceiptResult = .success(self.mockCustomerInfo)
+        self.mockStoreKit2TransactionListener?.mockResult = .init(nil)
+
+        let product = try await self.fetchSk2Product(Self.consumableProductId)
+        let package = Package(
+            identifier: "package",
+            packageType: .custom,
+            storeProduct: StoreProduct(sk2Product: product),
+            offeringIdentifier: "offering",
+            webCheckoutUrl: nil
+        )
+
+        let gate = MockAsyncGate()
+        self.backend.deferredPostReceiptCompletionGate.value = gate
+
+        let purchaseTask = Task {
+            try await self.orchestrator.purchase(
+                sk2Product: product,
+                package: package,
+                promotionalOffer: nil,
+                winBackOffer: nil,
+                introductoryOfferEligibilityJWS: nil,
+                billingPlanType: nil,
+                promotionalOfferOptions: nil
+            )
+        }
+
+        await expect(self.backend.invokedPostReceiptDataCount).toEventually(equal(1))
+
+        let queueTransaction = MockStoreTransaction(productIdentifier: product.id, reason: .purchase)
+        let queueTask = Task {
+            try await self.orchestrator.storeKit2TransactionListener(
+                self.mockStoreKit2TransactionListener!,
+                updatedTransaction: queueTransaction
+            )
+        }
+
+        // Cancelling the caller must not abort the receipt post, nor release the queue transaction early.
+        purchaseTask.cancel()
+        await expect(self.backend.invokedPostReceiptDataCount).toNever(equal(2), until: .milliseconds(300))
+
+        gate.open()
+
+        _ = await purchaseTask.result
+        try await queueTask.value
+
+        let sources = self.backend.invokedPostReceiptDataParametersList.map {
+            $0.postReceiptSource.initiationSource
+        }
+        expect(sources) == [.purchase, .queue]
+        expect(
+            self.backend.invokedPostReceiptDataParametersList.first?
+                .transactionData.presentedOfferingContext?.offeringIdentifier
+        ) == "offering"
+    }
+
+    func testQueueTransactionWaitsForNewestPurchaseWhenAnEarlierOneForSameProductFinishes() async throws {
+        self.setUpStoreKit2Listener()
+
+        self.customerInfoManager.stubbedCustomerInfoResult = .success(self.mockCustomerInfo)
+        self.customerInfoManager.stubbedCachedCustomerInfoResult = self.mockCustomerInfo
+        self.backend.stubbedPostReceiptResult = .success(self.mockCustomerInfo)
+        self.mockStoreKit2TransactionListener?.mockResult = .init(nil)
+
+        let product = try await self.fetchSk2Product(Self.consumableProductId)
+        let package = Package(
+            identifier: "package",
+            packageType: .custom,
+            storeProduct: StoreProduct(sk2Product: product),
+            offeringIdentifier: "offering",
+            webCheckoutUrl: nil
+        )
+
+        func startPurchase() -> Task<PurchaseResultData, Error> {
+            return Task {
+                try await self.orchestrator.purchase(
+                    sk2Product: product,
+                    package: package,
+                    promotionalOffer: nil,
+                    winBackOffer: nil,
+                    introductoryOfferEligibilityJWS: nil,
+                    billingPlanType: nil,
+                    promotionalOfferOptions: nil
+                )
+            }
+        }
+
+        let firstGate = MockAsyncGate()
+        self.backend.deferredPostReceiptCompletionGate.value = firstGate
+        let firstPurchase = startPurchase()
+        await expect(self.backend.invokedPostReceiptDataCount).toEventually(equal(1))
+
+        // A second purchase of the same product overwrites the first one in the in-flight registry.
+        let secondGate = MockAsyncGate()
+        self.backend.deferredPostReceiptCompletionGate.value = secondGate
+        let secondPurchase = startPurchase()
+        await expect(self.backend.invokedPostReceiptDataCount).toEventually(equal(2))
+
+        // The first purchase finishing must not deregister the second one.
+        firstGate.open()
+        _ = try await firstPurchase.value
+
+        let queueTransaction = MockStoreTransaction(productIdentifier: product.id, reason: .purchase)
+        let queueTask = Task {
+            try await self.orchestrator.storeKit2TransactionListener(
+                self.mockStoreKit2TransactionListener!,
+                updatedTransaction: queueTransaction
+            )
+        }
+
+        await expect(self.backend.invokedPostReceiptDataCount).toNever(equal(3), until: .milliseconds(300))
+
+        secondGate.open()
+        _ = try await secondPurchase.value
+        try await queueTask.value
+
+        let sources = self.backend.invokedPostReceiptDataParametersList.map {
+            $0.postReceiptSource.initiationSource
+        }
+        expect(sources) == [.purchase, .purchase, .queue]
+    }
+
     func testSK2TransactionListenerDoesNotAttributeCachedDataWhenPurchaseDateIsBeforeCacheDate() async throws {
         self.setUpStoreKit2Listener()
 
@@ -1956,12 +2632,15 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
     func testSK2ListensForSK2Transactions() throws {
         let transactionListener = MockStoreKit2TransactionListener()
         let storeKit2ObserverModePurchasesDetector = MockStoreKit2ObserverModePurchaseDetector()
+        let storeKit2ProductPurchaser = StoreKit2ProductPurchaser(systemInfo: self.systemInfo)
 
-        self.setUpOrchestrator(
-            storeKit2TransactionListener: transactionListener,
-            storeKit2StorefrontListener: StoreKit2StorefrontListener(delegate: nil, userDefaults: nil),
-            storeKit2ObserverModePurchaseDetector: storeKit2ObserverModePurchasesDetector
-        )
+        self.setUpOrchestrator(storeKit2TransactionListener: transactionListener,
+                               storeKit2StorefrontListener: StoreKit2StorefrontListener(
+                                delegate: nil,
+                                userDefaults: nil
+                               ),
+                               storeKit2ObserverModePurchaseDetector: storeKit2ObserverModePurchasesDetector,
+                               storeKit2ProductPurchaser: storeKit2ProductPurchaser)
 
         expect(transactionListener.invokedDelegateSetter).toEventually(beTrue())
         expect(transactionListener.invokedListenForTransactions) == true
@@ -1973,11 +2652,13 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
 
         let transactionListener = MockStoreKit2TransactionListener()
         let storeKit2ObserverModePurchasesDetector = MockStoreKit2ObserverModePurchaseDetector()
+        let storeKit2ProductPurchaser = StoreKit2ProductPurchaser(systemInfo: self.systemInfo)
 
         self.setUpOrchestrator(
             storeKit2TransactionListener: transactionListener,
             storeKit2StorefrontListener: StoreKit2StorefrontListener(delegate: nil, userDefaults: nil),
-            storeKit2ObserverModePurchaseDetector: storeKit2ObserverModePurchasesDetector
+            storeKit2ObserverModePurchaseDetector: storeKit2ObserverModePurchasesDetector,
+            storeKit2ProductPurchaser: storeKit2ProductPurchaser
         )
 
         // In Simulated Store mode the delegate is never set and the listener never starts
@@ -1991,8 +2672,6 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
 
     func verifySyncPurchases(transaction: StoreTransaction) async throws {
         self.mockTransactionFetcher.stubbedFirstVerifiedTransaction = transaction
-        let product = try await self.fetchSk2StoreProduct()
-        self.productsManager.stubbedSk2StoreProductsResult = .success([product])
         self.backend.stubbedPostReceiptResult = .success(mockCustomerInfo)
 
         let customerInfo = try await self.orchestrator.syncPurchases(receiptRefreshPolicy: .always,
@@ -2043,8 +2722,6 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
             originalApplicationVersion: "123_original_application_version",
             originalPurchaseDate: Date(timeIntervalSince1970: 123))
         self.mockTransactionFetcher.stubbedReceipt = receipt
-        let product = try await self.fetchSk2StoreProduct()
-        self.productsManager.stubbedSk2StoreProductsResult = .success([product])
         self.backend.stubbedPostReceiptResult = .success(mockCustomerInfo)
 
         let customerInfo = try await self.orchestrator.syncPurchases(receiptRefreshPolicy: .always,
@@ -2388,16 +3065,19 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
 
         let transactionListener = MockStoreKit2TransactionListener()
         let storeKit2ObserverModePurchaseDetector = MockStoreKit2ObserverModePurchaseDetector()
+        let storeKit2ProductPurchaser = StoreKit2ProductPurchaser(systemInfo: self.systemInfo)
         let diagnosticsSynchronizer = MockDiagnosticsSynchronizer()
         let diagnosticsTracker = MockDiagnosticsTracker()
 
-        self.setUpOrchestrator(
-            storeKit2TransactionListener: transactionListener,
-            storeKit2StorefrontListener: StoreKit2StorefrontListener(delegate: nil, userDefaults: nil),
-            storeKit2ObserverModePurchaseDetector: storeKit2ObserverModePurchaseDetector,
-            diagnosticsSynchronizer: diagnosticsSynchronizer,
-            diagnosticsTracker: diagnosticsTracker
-        )
+        self.setUpOrchestrator(storeKit2TransactionListener: transactionListener,
+                               storeKit2StorefrontListener: StoreKit2StorefrontListener(
+                                delegate: nil,
+                                userDefaults: nil
+                               ),
+                               storeKit2ObserverModePurchaseDetector: storeKit2ObserverModePurchaseDetector,
+                               storeKit2ProductPurchaser: storeKit2ProductPurchaser,
+                               diagnosticsSynchronizer: diagnosticsSynchronizer,
+                               diagnosticsTracker: diagnosticsTracker)
 
         backend.stubbedPostReceiptResult = .success(mockCustomerInfo)
         systemInfo.stubbedStorefront = MockStorefront(countryCode: "USA")
@@ -2432,27 +3112,203 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
         expect(params.promotionalOfferId).to(beNil())
         expect(params.winBackOfferApplied) == false
         expect(params.purchaseResult) == .verified
+        expect(params.purchaseRetryReason).to(beNil())
         expect(params.storefront) == "USA"
 
         expect(self.mockDateProvider.invokedNowCount) == 3
         expect(params.responseTime) == Self.eventTimestamp2.timeIntervalSince(Self.eventTimestamp1)
     }
 
+    #if compiler(>=6.4) && !os(watchOS)
+    func testPresentationContextFallbackFailureIncludesPurchaseRetryReason() async throws {
+        guard #available(iOS 27.0, macOS 27.0, macCatalyst 27.0, tvOS 27.0, visionOS 27.0, *) else {
+            throw XCTSkip("Requires StoreKitError.invalidPresentationContext")
+        }
+
+        let productPurchaser = MockStoreKit2ProductPurchaser()
+        productPurchaser.purchaseWithPresentationContextError = StoreKitError.invalidPresentationContext
+        productPurchaser.stubbedPurchaseResult = .init(.failure(StoreKitError.unknown))
+        let diagnosticsTracker = MockDiagnosticsTracker()
+        self.setUpPresentationContextFallbackOrchestrator(productPurchaser, diagnosticsTracker)
+
+        let product = try await self.fetchSk2Product()
+        let presentationContext = try await self.makePresentationContext(allowsDefaultPresentationFallback: true)
+
+        do {
+            _ = try await self.purchase(product, presentationContext: presentationContext)
+            XCTFail("Expected error")
+        } catch {
+            try await asyncWait(
+                description: "Diagnostics tracker should have been called",
+                timeout: .seconds(4),
+                pollInterval: .milliseconds(100)
+            ) {
+                diagnosticsTracker.trackedPurchaseRequestParams.value.count == 1
+            }
+
+            let params = try XCTUnwrap(diagnosticsTracker.trackedPurchaseRequestParams.value.first)
+            expect(params.purchaseRetryReason) == .presentationContextFallback
+            expect(diagnosticsTracker.trackedPurchaseRequestParams.value.count) == 1
+            expect(productPurchaser.invokedPurchaseCount) == 2
+            expect(productPurchaser.receivedPresentationContexts.count) == 2
+            expect(productPurchaser.receivedPresentationContexts[0]).toNot(beNil())
+            expect(productPurchaser.receivedPresentationContexts[1]).to(beNil())
+            self.logger.verifyMessageWasLogged(
+                StoreKitStrings.sk2_invalid_presentation_context_retrying_without_context,
+                level: .warn
+            )
+        }
+    }
+
+    func testPresentationContextFallbackSuccessIncludesPurchaseRetryReason() async throws {
+        guard #available(iOS 27.0, macOS 27.0, macCatalyst 27.0, tvOS 27.0, visionOS 27.0, *) else {
+            throw XCTSkip("Requires StoreKitError.invalidPresentationContext")
+        }
+
+        let productPurchaser = MockStoreKit2ProductPurchaser()
+        productPurchaser.purchaseWithPresentationContextError = StoreKitError.invalidPresentationContext
+        let diagnosticsTracker = MockDiagnosticsTracker()
+        let transactionListener = self.setUpPresentationContextFallbackOrchestrator(
+            productPurchaser,
+            diagnosticsTracker
+        )
+
+        self.backend.stubbedPostReceiptResult = .success(self.mockCustomerInfo)
+        let mockTransaction = try await self.simulateAnyPurchase()
+        let underlyingTransaction = mockTransaction.underlyingTransaction
+        transactionListener.mockTransaction = .init(underlyingTransaction)
+        productPurchaser.stubbedPurchaseResult = .init(.success(.success(.verified(underlyingTransaction))))
+
+        let product = try await self.fetchSk2Product()
+        let presentationContext = try await self.makePresentationContext(allowsDefaultPresentationFallback: true)
+        let result = try await self.purchase(product, presentationContext: presentationContext)
+
+        expect(result.transaction).toNot(beNil())
+        try await asyncWait(
+            description: "Diagnostics tracker should have been called",
+            timeout: .seconds(4),
+            pollInterval: .milliseconds(100)
+        ) {
+            diagnosticsTracker.trackedPurchaseRequestParams.value.count == 1
+        }
+
+        let params = try XCTUnwrap(diagnosticsTracker.trackedPurchaseRequestParams.value.first)
+        expect(params.wasSuccessful) == true
+        expect(params.purchaseResult) == .verified
+        expect(params.purchaseRetryReason) == .presentationContextFallback
+        expect(productPurchaser.invokedPurchaseCount) == 2
+        expect(productPurchaser.receivedPresentationContexts.count) == 2
+        expect(productPurchaser.receivedPresentationContexts[0]).toNot(beNil())
+        expect(productPurchaser.receivedPresentationContexts[1]).to(beNil())
+    }
+
+    func testExplicitPresentationContextDoesNotRetryInvalidPresentationContext() async throws {
+        guard #available(iOS 27.0, macOS 27.0, macCatalyst 27.0, tvOS 27.0, visionOS 27.0, *) else {
+            throw XCTSkip("Requires StoreKitError.invalidPresentationContext")
+        }
+
+        let productPurchaser = MockStoreKit2ProductPurchaser()
+        productPurchaser.purchaseWithPresentationContextError = StoreKitError.invalidPresentationContext
+        let diagnosticsTracker = MockDiagnosticsTracker()
+        self.setUpPresentationContextFallbackOrchestrator(productPurchaser, diagnosticsTracker)
+
+        let product = try await self.fetchSk2Product()
+        let presentationContext = try await self.makePresentationContext(allowsDefaultPresentationFallback: false)
+
+        do {
+            _ = try await self.purchase(product, presentationContext: presentationContext)
+            XCTFail("Expected error")
+        } catch {
+            try await asyncWait(
+                description: "Diagnostics tracker should have been called",
+                timeout: .seconds(4),
+                pollInterval: .milliseconds(100)
+            ) {
+                diagnosticsTracker.trackedPurchaseRequestParams.value.count == 1
+            }
+
+            let params = try XCTUnwrap(diagnosticsTracker.trackedPurchaseRequestParams.value.first)
+            expect(params.purchaseRetryReason).to(beNil())
+            expect(productPurchaser.invokedPurchaseCount) == 1
+            expect(productPurchaser.receivedPresentationContexts.count) == 1
+            expect(productPurchaser.receivedPresentationContexts[0]).toNot(beNil())
+            self.logger.verifyMessageWasNotLogged(
+                StoreKitStrings.sk2_invalid_presentation_context_retrying_without_context,
+                level: .warn
+            )
+        }
+    }
+
+    private func setUpPresentationContextFallbackOrchestrator(
+        _ productPurchaser: MockStoreKit2ProductPurchaser,
+        _ diagnosticsTracker: MockDiagnosticsTracker
+    ) -> MockStoreKit2TransactionListener {
+        let transactionListener = MockStoreKit2TransactionListener()
+        self.setUpOrchestrator(
+            storeKit2TransactionListener: transactionListener,
+            storeKit2StorefrontListener: StoreKit2StorefrontListener(delegate: nil, userDefaults: nil),
+            storeKit2ObserverModePurchaseDetector: MockStoreKit2ObserverModePurchaseDetector(),
+            storeKit2ProductPurchaser: productPurchaser,
+            diagnosticsTracker: diagnosticsTracker
+        )
+        return transactionListener
+    }
+
+    private func makePresentationContext(
+        allowsDefaultPresentationFallback: Bool
+    ) async throws -> PresentationContext {
+        #if canImport(UIKit)
+        let mockScene = await UIScene.mock()
+        let scene = try XCTUnwrap(mockScene)
+        return PresentationContext(
+            scene: scene,
+            allowsDefaultPresentationFallback: allowsDefaultPresentationFallback
+        )
+        #elseif canImport(AppKit)
+        let mockWindow = await NSWindow.mock()
+        let window = try XCTUnwrap(mockWindow)
+        return PresentationContext(
+            window: window,
+            allowsDefaultPresentationFallback: allowsDefaultPresentationFallback
+        )
+        #endif
+    }
+
+    private func purchase(
+        _ product: SK2Product,
+        presentationContext: PresentationContext
+    ) async throws -> PurchaseResultData {
+        return try await self.orchestrator.purchase(
+            sk2Product: product,
+            package: nil,
+            promotionalOffer: nil,
+            winBackOffer: nil,
+            introductoryOfferEligibilityJWS: nil,
+            billingPlanType: nil,
+            promotionalOfferOptions: nil,
+            presentationContext: presentationContext
+        )
+    }
+    #endif
+
     func testPurchaseWithInvalidPromotionalOfferSignatureTracksError() async throws {
         try AvailabilityChecks.iOS16APIAvailableOrSkipTest()
 
         let transactionListener = MockStoreKit2TransactionListener()
         let storeKit2ObserverModePurchaseDetector = MockStoreKit2ObserverModePurchaseDetector()
+        let storeKit2ProductPurchaser = StoreKit2ProductPurchaser(systemInfo: self.systemInfo)
         let diagnosticsSynchronizer = MockDiagnosticsSynchronizer()
         let diagnosticsTracker = MockDiagnosticsTracker()
 
-        self.setUpOrchestrator(
-            storeKit2TransactionListener: transactionListener,
-            storeKit2StorefrontListener: StoreKit2StorefrontListener(delegate: nil, userDefaults: nil),
-            storeKit2ObserverModePurchaseDetector: storeKit2ObserverModePurchaseDetector,
-            diagnosticsSynchronizer: diagnosticsSynchronizer,
-            diagnosticsTracker: diagnosticsTracker
-        )
+        self.setUpOrchestrator(storeKit2TransactionListener: transactionListener,
+                               storeKit2StorefrontListener: StoreKit2StorefrontListener(
+                                delegate: nil,
+                                userDefaults: nil
+                               ),
+                               storeKit2ObserverModePurchaseDetector: storeKit2ObserverModePurchaseDetector,
+                               storeKit2ProductPurchaser: storeKit2ProductPurchaser,
+                               diagnosticsSynchronizer: diagnosticsSynchronizer,
+                               diagnosticsTracker: diagnosticsTracker)
 
         let product = try await self.fetchSk2Product()
         let offerId = "identifier \(Int.random(in: 0..<1000))"
@@ -2509,16 +3365,19 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
 
         let transactionListener = MockStoreKit2TransactionListener()
         let storeKit2ObserverModePurchaseDetector = MockStoreKit2ObserverModePurchaseDetector()
+        let storeKit2ProductPurchaser = StoreKit2ProductPurchaser(systemInfo: self.systemInfo)
         let diagnosticsSynchronizer = MockDiagnosticsSynchronizer()
         let diagnosticsTracker = MockDiagnosticsTracker()
 
-        self.setUpOrchestrator(
-            storeKit2TransactionListener: transactionListener,
-            storeKit2StorefrontListener: StoreKit2StorefrontListener(delegate: nil, userDefaults: nil),
-            storeKit2ObserverModePurchaseDetector: storeKit2ObserverModePurchaseDetector,
-            diagnosticsSynchronizer: diagnosticsSynchronizer,
-            diagnosticsTracker: diagnosticsTracker
-        )
+        self.setUpOrchestrator(storeKit2TransactionListener: transactionListener,
+                               storeKit2StorefrontListener: StoreKit2StorefrontListener(
+                                delegate: nil,
+                                userDefaults: nil
+                               ),
+                               storeKit2ObserverModePurchaseDetector: storeKit2ObserverModePurchaseDetector,
+                               storeKit2ProductPurchaser: storeKit2ProductPurchaser,
+                               diagnosticsSynchronizer: diagnosticsSynchronizer,
+                               diagnosticsTracker: diagnosticsTracker)
 
         let product = try await self.fetchSk2Product()
 
@@ -2543,9 +3402,29 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
             let params = try XCTUnwrap(diagnosticsTracker.trackedPurchaseRequestParams.value.first)
             expect(params.wasSuccessful).to(beFalse())
             expect(params.storeKitVersion) == .storeKit2
-            expect(params.errorMessage) == "Unable to Complete Request"
             expect(params.errorCode) == ErrorCode.storeProblemError.rawValue
+
+            #if compiler(>=6.4.2)
+            // Starting with the iOS 27.2 simulator runtime (with any Xcode version), StoreKit Testing no
+            // longer surfaces a simulated `.generic(.unknown)` purchase error as `StoreKitError.unknown`.
+            // It throws `StoreKitError.systemError` wrapping `ASDErrorDomain` code 537, which has no
+            // localized description. iOS 27.0 still throws `StoreKitError.unknown`. `systemError` maps to
+            // `storeProblemError` with the inner ASD error as the underlying error, so the tracked message
+            // is Foundation's generic fallback and no StoreKit error description can be extracted. The
+            // error code is unchanged. Accept both shapes in case Apple restores the previous behavior.
+            //
+            // For more information, see FB25546465
+            let validErrorMessages: [String?] = [
+                "Unable to Complete Request",
+                "The operation couldn’t be completed. (ASDErrorDomain error 537.)"
+            ]
+            let validStoreKitErrorDescriptions: [String?] = [StoreKitError.unknown.trackingDescription, nil]
+            expect(validErrorMessages).to(contain(params.errorMessage))
+            expect(validStoreKitErrorDescriptions).to(contain(params.storeKitErrorDescription))
+            #else
+            expect(params.errorMessage) == "Unable to Complete Request"
             expect(params.storeKitErrorDescription) == StoreKitError.unknown.trackingDescription
+            #endif
             expect(params.productId) == Self.productID
             expect(params.promotionalOfferId) == nil
             expect(params.winBackOfferApplied) == false
@@ -2562,6 +3441,7 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
     func testSetSK2PurchaseIntentListenerDoesNothingInSK1Mode() {
         let transactionListener = MockStoreKit2TransactionListener()
         let storeKit2ObserverModePurchaseDetector = MockStoreKit2ObserverModePurchaseDetector()
+        let storeKit2ProductPurchaser = StoreKit2ProductPurchaser(systemInfo: self.systemInfo)
         let diagnosticsSynchronizer = MockDiagnosticsSynchronizer()
         let diagnosticsTracker = MockDiagnosticsTracker()
 
@@ -2569,13 +3449,15 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
             finishTransactions: true,
             storeKitVersion: .storeKit1
         )
-        self.setUpOrchestrator(
-            storeKit2TransactionListener: transactionListener,
-            storeKit2StorefrontListener: StoreKit2StorefrontListener(delegate: nil, userDefaults: nil),
-            storeKit2ObserverModePurchaseDetector: storeKit2ObserverModePurchaseDetector,
-            diagnosticsSynchronizer: diagnosticsSynchronizer,
-            diagnosticsTracker: diagnosticsTracker
-        )
+        self.setUpOrchestrator(storeKit2TransactionListener: transactionListener,
+                               storeKit2StorefrontListener: StoreKit2StorefrontListener(
+                                delegate: nil,
+                                userDefaults: nil
+                               ),
+                               storeKit2ObserverModePurchaseDetector: storeKit2ObserverModePurchaseDetector,
+                               storeKit2ProductPurchaser: storeKit2ProductPurchaser,
+                               diagnosticsSynchronizer: diagnosticsSynchronizer,
+                               diagnosticsTracker: diagnosticsTracker)
 
         let purchaseIntentListener = MockStoreKit2PurchaseIntentListener()
 
@@ -2591,12 +3473,14 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
         let storeKit2ObserverModePurchaseDetector = MockStoreKit2ObserverModePurchaseDetector()
         let diagnosticsSynchronizer = MockDiagnosticsSynchronizer()
         let diagnosticsTracker = MockDiagnosticsTracker()
+        let storeKit2ProductPurchaser = StoreKit2ProductPurchaser(systemInfo: self.systemInfo)
 
         self.systemInfo.stubbedApiKeyValidationResult = .simulatedStore
         self.setUpOrchestrator(
             storeKit2TransactionListener: transactionListener,
             storeKit2StorefrontListener: StoreKit2StorefrontListener(delegate: nil, userDefaults: nil),
             storeKit2ObserverModePurchaseDetector: storeKit2ObserverModePurchaseDetector,
+            storeKit2ProductPurchaser: storeKit2ProductPurchaser,
             diagnosticsSynchronizer: diagnosticsSynchronizer,
             diagnosticsTracker: diagnosticsTracker
         )
@@ -2613,16 +3497,19 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
     func testSetSK2PurchaseIntentListenerStartsListeningAndSetsDelegateInSK2Mode() {
         let transactionListener = MockStoreKit2TransactionListener()
         let storeKit2ObserverModePurchaseDetector = MockStoreKit2ObserverModePurchaseDetector()
+        let storeKit2ProductPurchaser = StoreKit2ProductPurchaser(systemInfo: self.systemInfo)
         let diagnosticsSynchronizer = MockDiagnosticsSynchronizer()
         let diagnosticsTracker = MockDiagnosticsTracker()
 
-        self.setUpOrchestrator(
-            storeKit2TransactionListener: transactionListener,
-            storeKit2StorefrontListener: StoreKit2StorefrontListener(delegate: nil, userDefaults: nil),
-            storeKit2ObserverModePurchaseDetector: storeKit2ObserverModePurchaseDetector,
-            diagnosticsSynchronizer: diagnosticsSynchronizer,
-            diagnosticsTracker: diagnosticsTracker
-        )
+        self.setUpOrchestrator(storeKit2TransactionListener: transactionListener,
+                               storeKit2StorefrontListener: StoreKit2StorefrontListener(
+                                delegate: nil,
+                                userDefaults: nil
+                               ),
+                               storeKit2ObserverModePurchaseDetector: storeKit2ObserverModePurchaseDetector,
+                               storeKit2ProductPurchaser: storeKit2ProductPurchaser,
+                               diagnosticsSynchronizer: diagnosticsSynchronizer,
+                               diagnosticsTracker: diagnosticsTracker)
 
         let purchaseIntentListener = MockStoreKit2PurchaseIntentListener()
 
@@ -2662,3 +3549,88 @@ class PurchasesOrchestratorSK2Tests: BasePurchasesOrchestratorTests, PurchasesOr
     }
     #endif
 }
+
+// MARK: - Billing Plans
+#if compiler(>=6.3.2)
+@available(iOS 26.4, tvOS 26.4, watchOS 26.4, macOS 26.4, visionOS 26.4, *)
+extension PurchasesOrchestratorSK2Tests {
+
+    func testPurchaseSK2UpFrontBillingPlanProductReturnsCorrectValues() async throws {
+        try AvailabilityChecks.skipBillingPlanTestIfOnUnsupportedOSVersion()
+
+        let storeProduct = try await ProductsFetcherSK2()
+            .product(withIdentifier: Self.productIDWithBillingPlans)
+        expect(storeProduct.id) == Self.productIDWithBillingPlans
+        expect(storeProduct.productIdentifier) == Self.productIDWithBillingPlans
+        expect(storeProduct.installmentsInfo).to(beNil())
+
+        try await self.verifyPurchaseSK2BillingPlanProduct(
+            storeProduct,
+            expectedProductIdentifier: Self.productIDWithBillingPlans,
+            expectedPrice: storeProduct.price
+        )
+    }
+
+    func testPurchaseSK2MonthlyBillingPlanProductReturnsCorrectValues() async throws {
+        try AvailabilityChecks.skipBillingPlanTestIfOnUnsupportedOSVersion()
+
+        let storeProduct = try await ProductsFetcherSK2()
+            .product(withIdentifier: "\(Self.productIDWithBillingPlans):monthly")
+        expect(storeProduct.id) == "\(Self.productIDWithBillingPlans):monthly"
+        expect(storeProduct.productIdentifier) == Self.productIDWithBillingPlans
+
+        let installmentsInfo = try XCTUnwrap(storeProduct.installmentsInfo)
+        expect(installmentsInfo.billingPlanType) == .monthly
+
+        try await self.verifyPurchaseSK2BillingPlanProduct(
+            storeProduct,
+            expectedProductIdentifier: "\(Self.productIDWithBillingPlans):monthly",
+            expectedPrice: installmentsInfo.installmentBillingPrice
+        )
+    }
+
+    private func verifyPurchaseSK2BillingPlanProduct(
+        _ storeProduct: StoreProduct,
+        expectedProductIdentifier: String,
+        expectedPrice: Decimal
+    ) async throws {
+        self.backend.stubbedPostReceiptResult = .success(self.mockCustomerInfo)
+        self.productsManager.stubbedProductsCompletionResult = .success([storeProduct])
+
+        let product = try XCTUnwrap(storeProduct.sk2Product)
+        let package = Package(identifier: "package",
+                              packageType: .annual,
+                              storeProduct: storeProduct,
+                              offeringIdentifier: "offering",
+                              webCheckoutUrl: nil)
+
+        let (transaction, customerInfo, userCancelled) = try await self.orchestrator.purchase(
+            sk2Product: product,
+            package: package,
+            promotionalOffer: nil,
+            winBackOffer: nil,
+            introductoryOfferEligibilityJWS: nil,
+            billingPlanType: storeProduct.installmentsInfo?.billingPlanType,
+            promotionalOfferOptions: nil
+        )
+
+        expect(transaction).toNot(beNil())
+        expect(customerInfo) == self.mockCustomerInfo
+        expect(userCancelled) == false
+
+        expect(self.mockStoreKit2TransactionListener?.invokedHandle) == true
+        expect(self.mockStoreKit2TransactionListener?.invokedHandleCount) == 1
+
+        expect(self.backend.invokedPostReceiptDataCount) == 1
+        expect(self.backend.invokedPostReceiptData).to(beTrue())
+        expect(self.backend.invokedPostReceiptDataParameters?.productData?.productIdentifier)
+            == expectedProductIdentifier
+        expect(self.backend.invokedPostReceiptDataParameters?.productData?.price) == expectedPrice
+        expect(
+            self.backend.invokedPostReceiptDataParameters?.transactionData.presentedOfferingContext?.offeringIdentifier
+        ) == "offering"
+        expect(self.backend.invokedPostReceiptDataParameters?.postReceiptSource.initiationSource) == .purchase
+    }
+
+}
+#endif

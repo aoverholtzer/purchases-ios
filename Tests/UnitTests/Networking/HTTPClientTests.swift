@@ -27,6 +27,7 @@ class BaseHTTPClientTests<ETag: ETagManager, TimeoutManager: HTTPRequestTimeoutM
     var signing: MockSigning!
     var client: HTTPClient!
     var eTagManager: ETag!
+    var tokenManager: TokenManager!
     var diagnosticsTracker: DiagnosticsTrackerType?
     var operationDispatcher: OperationDispatcher!
     var dateProvider: MockCurrentDateProvider!
@@ -72,16 +73,26 @@ class BaseHTTPClientTests<ETag: ETagManager, TimeoutManager: HTTPRequestTimeoutM
     fileprivate final func createClient(
         _ systemInfo: SystemInfo,
         operationDispatcher: OperationDispatcher = MockOperationDispatcher(),
-        apiSourceProvider: RemoteConfigSourceProviderType? = nil
+        apiSourceProvider: RemoteConfigSourceProviderType? = nil,
+        sourceHealthChecker: SourceHealthCheckerType = SourceHealthChecker(
+            internalSettings: DangerousSettings.Internal.default
+        )
     ) -> HTTPClient {
+        // The real `SourceHealthChecker` default keeps health probes visible to OHHTTPStubs; tests
+        // that need a fixed health result inject a `MockSourceHealthChecker` instead.
+        let apiSourceFailover = apiSourceProvider.map {
+            APISourceFailover(sourceProvider: $0,
+                              healthChecker: sourceHealthChecker)
+        }
         return HTTPClient(systemInfo: systemInfo,
                           eTagManager: self.eTagManager,
+                          tokenManager: self.tokenManager,
                           signing: self.signing,
                           diagnosticsTracker: self.diagnosticsTracker,
                           dnsChecker: MockDNSChecker.self,
-                          requestTimeout: defaultRequestTimeout,
+                          networkTimeout: .custom(defaultRequestTimeout),
                           operationDispatcher: operationDispatcher,
-                          apiSourceProvider: apiSourceProvider,
+                          apiSourceFailover: apiSourceFailover,
                           timeoutManager: timeoutManager)
     }
 }
@@ -90,8 +101,9 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
 
     override func setUpWithError() throws {
         self.eTagManager = MockETagManager()
+        self.tokenManager = MockTokenManager()
         self.timeoutManager = HTTPRequestTimeoutManager(
-            defaultTimeout: defaultRequestTimeout,
+            networkTimeout: .default,
             dateProvider: MockCurrentDateProvider()
         )
 
@@ -119,35 +131,12 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
     func testUsesAPISourceHostFromProviderWhenSet() throws {
         let apiSourceHost = "custom-api.rc-test.com"
         let client = self.createClient(
-            self.systemInfoUsingAPISources(),
+            self.systemInfo,
             apiSourceProvider: Self.apiSourceProvider(host: apiSourceHost)
         )
 
         let hostCorrect: Atomic<Bool> = false
         stub(condition: isHost(apiSourceHost)) { _ in
-            hostCorrect.value = true
-            return .emptySuccessResponse()
-        }
-
-        let request = HTTPRequest(method: .get, path: .mockPath)
-        waitUntil { completion in
-            client.perform(request) { (_: EmptyResponse) in completion() }
-        }
-
-        expect(hostCorrect.value) == true
-    }
-
-    func testDoesNotUseAPISourceHostWhenSettingDisabled() throws {
-        // `usesRemoteConfigAPISources` is disabled by default (`self.systemInfo`), so an injected provider
-        // must be ignored and requests target `serverHostURL`.
-        let client = self.createClient(
-            self.systemInfo,
-            apiSourceProvider: Self.apiSourceProvider(host: "custom-api.rc-test.com")
-        )
-
-        let hostCorrect: Atomic<Bool> = false
-        let host = try XCTUnwrap(SystemInfo.apiBaseURL.host)
-        stub(condition: isHost(host)) { _ in
             hostCorrect.value = true
             return .emptySuccessResponse()
         }
@@ -183,7 +172,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         defer { SystemInfo.proxyURL = nil }
 
         let client = self.createClient(
-            self.systemInfoUsingAPISources(),
+            self.systemInfo,
             apiSourceProvider: Self.apiSourceProvider(host: "custom-api.rc-test.com")
         )
 
@@ -207,7 +196,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         defer { SystemInfo.apiBaseURL = SystemInfo.defaultApiBaseURL }
 
         let client = self.createClient(
-            self.systemInfoUsingAPISources(),
+            self.systemInfo,
             apiSourceProvider: Self.apiSourceProvider(host: "custom-api.rc-test.com")
         )
 
@@ -228,7 +217,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
     func testETagRetryTargetsTheSameAPISourceHost() throws {
         let apiSourceHost = "custom-api.rc-test.com"
         let client = self.createClient(
-            self.systemInfoUsingAPISources(),
+            self.systemInfo,
             apiSourceProvider: Self.apiSourceProvider(host: apiSourceHost)
         )
 
@@ -255,6 +244,469 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
 
         expect(result).to(beSuccess())
         expect(apiSourceRequests.value) == 2
+    }
+
+    // MARK: - API source failover
+
+    private static let healthCheckPath = "/v1/health/connectivity"
+
+    /// Stubs `host`, counting and answering its health probes and its regular requests separately.
+    private func stubHost(
+        _ host: String,
+        healthStatusCode: Int32 = 200,
+        response: @escaping () -> HTTPStubsResponse
+    ) -> (healthChecks: Atomic<Int>, requests: Atomic<Int>) {
+        let healthChecks: Atomic<Int> = .init(0)
+        let requests: Atomic<Int> = .init(0)
+        stub(condition: isHost(host) && isPath(Self.healthCheckPath)) { _ in
+            healthChecks.modify { $0 += 1 }
+            return HTTPStubsResponse(data: Data(), statusCode: healthStatusCode, headers: nil)
+        }
+        stub(condition: isHost(host) && !isPath(Self.healthCheckPath)) { _ in
+            requests.modify { $0 += 1 }
+            return response()
+        }
+        return (healthChecks, requests)
+    }
+
+    func testFallsBackToNextAPISourceWhenCurrentSourceFails() {
+        let firstHost = "first-api.rc-test.com"
+        let secondHost = "second-api.rc-test.com"
+        let client = self.createClient(
+            self.systemInfo,
+            apiSourceProvider: Self.apiSourceProvider(hosts: [firstHost, secondHost])
+        )
+
+        let first = self.stubHost(firstHost, healthStatusCode: 500) { .serverDownResponse() }
+        let second = self.stubHost(secondHost) { .emptySuccessResponse() }
+
+        let result: EmptyResponse? = waitUntilValue { completion in
+            client.perform(.init(method: .get, path: .mockPath)) { completion($0) }
+        }
+
+        expect(result).to(beSuccess())
+        expect(first.requests.value) == 1
+        expect(first.healthChecks.value) == 1
+        expect(second.requests.value) == 1
+    }
+
+    func testDoesNotFailOverWhenSourceIsHealthyDespiteServerError() {
+        let firstHost = "first-api.rc-test.com"
+        let secondHost = "second-api.rc-test.com"
+        let client = self.createClient(
+            self.systemInfo,
+            apiSourceProvider: Self.apiSourceProvider(hosts: [firstHost, secondHost])
+        )
+
+        let first = self.stubHost(firstHost, healthStatusCode: 200) { .serverDownResponse() }
+        let second = self.stubHost(secondHost) { .emptySuccessResponse() }
+
+        let result: EmptyResponse? = waitUntilValue { completion in
+            client.perform(.init(method: .get, path: .mockPath)) { completion($0) }
+        }
+
+        // The source is healthy, so the request failure was not a source outage: the original
+        // error surfaces without switching hosts.
+        expect(result).to(beFailure())
+        expect(first.requests.value) == 1
+        expect(first.healthChecks.value) == 1
+        expect(second.requests.value) == 0
+    }
+
+    func test4xxDoesNotFailOverAndDoesNotHealthCheck() {
+        let firstHost = "first-api.rc-test.com"
+        let secondHost = "second-api.rc-test.com"
+        let client = self.createClient(
+            self.systemInfo,
+            apiSourceProvider: Self.apiSourceProvider(hosts: [firstHost, secondHost])
+        )
+
+        let first = self.stubHost(firstHost) {
+            HTTPStubsResponse(data: Data(), statusCode: 400, headers: nil)
+        }
+        let second = self.stubHost(secondHost) { .emptySuccessResponse() }
+
+        let result: EmptyResponse? = waitUntilValue { completion in
+            client.perform(.init(method: .get, path: .mockPath)) { completion($0) }
+        }
+
+        expect(result).to(beFailure())
+        expect(first.requests.value) == 1
+        expect(first.healthChecks.value) == 0
+        expect(second.requests.value) == 0
+    }
+
+    func testFailsOverOnConnectionFailureWhenHealthCheckFails() {
+        let firstHost = "first-api.rc-test.com"
+        let secondHost = "second-api.rc-test.com"
+        let client = self.createClient(
+            self.systemInfo,
+            apiSourceProvider: Self.apiSourceProvider(hosts: [firstHost, secondHost])
+        )
+
+        let first = self.stubHost(firstHost, healthStatusCode: 500) {
+            HTTPStubsResponse(error: URLError(.cannotConnectToHost))
+        }
+        let second = self.stubHost(secondHost) { .emptySuccessResponse() }
+
+        let result: EmptyResponse? = waitUntilValue { completion in
+            client.perform(.init(method: .get, path: .mockPath)) { completion($0) }
+        }
+
+        expect(result).to(beSuccess())
+        expect(first.requests.value) == 1
+        expect(second.requests.value) == 1
+    }
+
+    func testDoesNotFailOverOnConnectionFailureWhenSourceIsHealthy() {
+        let firstHost = "first-api.rc-test.com"
+        let secondHost = "second-api.rc-test.com"
+        let client = self.createClient(
+            self.systemInfo,
+            apiSourceProvider: Self.apiSourceProvider(hosts: [firstHost, secondHost])
+        )
+
+        let first = self.stubHost(firstHost, healthStatusCode: 200) {
+            HTTPStubsResponse(error: URLError(.cannotConnectToHost))
+        }
+        let second = self.stubHost(secondHost) { .emptySuccessResponse() }
+
+        let result: EmptyResponse? = waitUntilValue { completion in
+            client.perform(.init(method: .get, path: .mockPath)) { completion($0) }
+        }
+
+        expect(result).to(beFailure())
+        expect(first.healthChecks.value) == 1
+        expect(second.requests.value) == 0
+    }
+
+    // MARK: - Simulated host failures
+
+    func testSimulatedUnreachableSourceFailsOverToTheNextSource() {
+        let firstHost = "first-api.rc-test.com"
+        let secondHost = "second-api.rc-test.com"
+        let client = self.createClientSimulating(
+            .init(serverErrorHosts: [], unreachableHosts: [firstHost]),
+            apiSourceHosts: [firstHost, secondHost]
+        )
+
+        let serverErrors = self.stubForcedServerErrors()
+        let first = self.stubHost(firstHost) { .emptySuccessResponse() }
+        let second = self.stubHost(secondHost) { .emptySuccessResponse() }
+
+        let result: EmptyResponse? = waitUntilValue { completion in
+            client.perform(.init(method: .get, path: .mockPath)) { completion($0) }
+        }
+
+        expect(result).to(beSuccess())
+        expect(serverErrors.value) == 1
+        expect(first.requests.value) == 0
+        expect(first.healthChecks.value) == 0
+        expect(second.requests.value) == 1
+    }
+
+    func testSimulatedServerErrorDoesNotFailOverWhileTheSourceIsHealthy() {
+        let firstHost = "first-api.rc-test.com"
+        let secondHost = "second-api.rc-test.com"
+        let client = self.createClientSimulating(
+            .init(serverErrorHosts: [firstHost], unreachableHosts: []),
+            apiSourceHosts: [firstHost, secondHost]
+        )
+
+        let serverErrors = self.stubForcedServerErrors()
+        let first = self.stubHost(firstHost, healthStatusCode: 200) { .emptySuccessResponse() }
+        let second = self.stubHost(secondHost) { .emptySuccessResponse() }
+
+        let result: EmptyResponse? = waitUntilValue { completion in
+            client.perform(.init(method: .get, path: .mockPath)) { completion($0) }
+        }
+
+        expect(result).to(beFailure())
+        expect(serverErrors.value) == 1
+        expect(first.requests.value) == 0
+        expect(first.healthChecks.value) == 1
+        expect(second.requests.value) == 0
+    }
+
+    func testSimulatedFailuresApplyFromTheNextRequestWhenChanged() {
+        let host = "first-api.rc-test.com"
+        let failures: Atomic<SimulatedHostFailures> = .init(.init(serverErrorHosts: [host], unreachableHosts: []))
+        let client = self.createClientSimulating({ failures.value }, apiSourceHosts: [host])
+
+        let serverErrors = self.stubForcedServerErrors()
+        let source = self.stubHost(host) { .emptySuccessResponse() }
+
+        let failedResult: EmptyResponse? = waitUntilValue { completion in
+            client.perform(.init(method: .get, path: .mockPath)) { completion($0) }
+        }
+
+        failures.value = SimulatedHostFailures.none
+
+        let succeededResult: EmptyResponse? = waitUntilValue { completion in
+            client.perform(.init(method: .get, path: .mockPath)) { completion($0) }
+        }
+
+        expect(failedResult).to(beFailure())
+        expect(succeededResult).to(beSuccess())
+        expect(serverErrors.value) == 1
+        expect(source.requests.value) == 1
+    }
+
+    func testSimulatedFailuresDoNotAffectProxiedRequests() throws {
+        let proxyURL = try XCTUnwrap(URL(string: "https://proxy.rc-test.com"))
+        SystemInfo.proxyURL = proxyURL
+        defer { SystemInfo.proxyURL = nil }
+
+        let primaryHost = try XCTUnwrap(SystemInfo.apiBaseURL.host)
+        let client = self.createClientSimulating(
+            .init(serverErrorHosts: [], unreachableHosts: [primaryHost]),
+            apiSourceHosts: [primaryHost]
+        )
+
+        let serverErrors = self.stubForcedServerErrors()
+        let proxy = self.stubHost("proxy.rc-test.com") { .emptySuccessResponse() }
+
+        let result: EmptyResponse? = waitUntilValue { completion in
+            client.perform(.init(method: .get, path: .mockPath)) { completion($0) }
+        }
+
+        expect(result).to(beSuccess())
+        expect(serverErrors.value) == 0
+        expect(proxy.requests.value) == 1
+    }
+
+    private func createClientSimulating(
+        _ failures: SimulatedHostFailures,
+        apiSourceHosts: [String]
+    ) -> HTTPClient {
+        return self.createClientSimulating({ failures }, apiSourceHosts: apiSourceHosts)
+    }
+
+    private func createClientSimulating(
+        _ failures: @escaping @Sendable () -> SimulatedHostFailures,
+        apiSourceHosts: [String]
+    ) -> HTTPClient {
+        let internalSettings = DangerousSettings.Internal(forceServerErrorStrategy: .simulating(failures))
+        let systemInfo = MockSystemInfo(
+            finishTransactions: true,
+            dangerousSettings: DangerousSettings(autoSyncPurchases: true, internalSettings: internalSettings)
+        )
+        return self.createClient(
+            systemInfo,
+            apiSourceProvider: Self.apiSourceProvider(hosts: apiSourceHosts),
+            sourceHealthChecker: SourceHealthChecker(internalSettings: internalSettings)
+        )
+    }
+
+    /// Counts the requests a `ForceServerErrorStrategy` redirected to its server error URL, answering them with a 502.
+    private func stubForcedServerErrors() -> Atomic<Int> {
+        let requests: Atomic<Int> = .init(0)
+        stub(condition: isAbsoluteURLString(ForceServerErrorStrategy.defaultServerErrorURL.absoluteString)) { _ in
+            requests.modify { $0 += 1 }
+            return HTTPStubsResponse(data: Data(), statusCode: 502, headers: nil)
+        }
+        return requests
+    }
+
+    func testDoesNotHealthCheckOrFailOverOnDeviceConnectivityError() {
+        // Unlike Android, iOS can tell a device-connectivity failure apart from a host outage using
+        // the original request's URLError code. Switching hosts can't fix a device without
+        // connectivity, so the health check endpoint must not even be probed.
+        let firstHost = "first-api.rc-test.com"
+        let secondHost = "second-api.rc-test.com"
+        let client = self.createClient(
+            self.systemInfo,
+            apiSourceProvider: Self.apiSourceProvider(hosts: [firstHost, secondHost])
+        )
+
+        let first = self.stubHost(firstHost) {
+            HTTPStubsResponse(error: URLError(.notConnectedToInternet))
+        }
+        let second = self.stubHost(secondHost) { .emptySuccessResponse() }
+
+        let result: EmptyResponse? = waitUntilValue { completion in
+            client.perform(.init(method: .get, path: .mockPath)) { completion($0) }
+        }
+
+        expect(result).to(beFailure())
+        expect(first.requests.value) == 1
+        expect(first.healthChecks.value) == 0
+        expect(second.requests.value) == 0
+    }
+
+    func testSurfacesOriginalErrorOnceSourcesAreExhausted() {
+        let firstHost = "first-api.rc-test.com"
+        let secondHost = "second-api.rc-test.com"
+        let client = self.createClient(
+            self.systemInfo,
+            apiSourceProvider: Self.apiSourceProvider(hosts: [firstHost, secondHost])
+        )
+
+        let first = self.stubHost(firstHost, healthStatusCode: 500) { .serverDownResponse() }
+        let second = self.stubHost(secondHost, healthStatusCode: 500) { .serverDownResponse() }
+
+        let result: EmptyResponse? = waitUntilValue { completion in
+            client.perform(.init(method: .get, path: .mockPath)) { completion($0) }
+        }
+
+        expect(result).to(beFailure())
+        expect(first.requests.value) == 1
+        expect(second.requests.value) == 1
+    }
+
+    func testUsesStaticFallbackHostOnceSourcesAreExhausted() {
+        let firstHost = "first-api.rc-test.com"
+        let secondHost = "second-api.rc-test.com"
+        let client = self.createClient(
+            self.systemInfo,
+            apiSourceProvider: Self.apiSourceProvider(hosts: [firstHost, secondHost])
+        )
+
+        let first = self.stubHost(firstHost, healthStatusCode: 500) { .serverDownResponse() }
+        let second = self.stubHost(secondHost, healthStatusCode: 500) { .serverDownResponse() }
+        let fallback = self.stubHost("api-production.8-lives-cat.io") { .emptySuccessResponse() }
+
+        let result: EmptyResponse? = waitUntilValue { completion in
+            client.perform(.init(method: .get, path: .mockPathWithFallbacks)) { completion($0) }
+        }
+
+        // The static per-endpoint fallback host stays the last resort once every source declined.
+        expect(result).to(beSuccess())
+        expect(first.requests.value) == 1
+        expect(second.requests.value) == 1
+        expect(fallback.requests.value) == 1
+    }
+
+    func testPostRetriesWithItsBodyOnTheNextAPISource() throws {
+        let firstHost = "first-api.rc-test.com"
+        let secondHost = "second-api.rc-test.com"
+        let client = self.createClient(
+            self.systemInfo,
+            apiSourceProvider: Self.apiSourceProvider(hosts: [firstHost, secondHost])
+        )
+
+        let body = AnyEncodableRequestBody(["arg": "value"])
+        let bodyData = try JSONEncoder.default.encode(body)
+
+        let first = self.stubHost(firstHost, healthStatusCode: 500) { .serverDownResponse() }
+        let secondHostBodyCorrect: Atomic<Bool> = false
+        stub(condition: isHost(secondHost) && hasBody(bodyData)) { _ in
+            secondHostBodyCorrect.value = true
+            return .emptySuccessResponse()
+        }
+
+        let result: EmptyResponse? = waitUntilValue { completion in
+            client.perform(.init(method: .post(body), path: .mockPath)) { completion($0) }
+        }
+
+        expect(result).to(beSuccess())
+        expect(first.requests.value) == 1
+        expect(secondHostBodyCorrect.value) == true
+    }
+
+    func testCapsAPISourceAttemptsWhenTheListKeepsRearming() {
+        let firstHost = "first-api.rc-test.com"
+        let secondHost = "second-api.rc-test.com"
+        // A provider that re-arms its exhausted list on every read, simulating a topic rebuild or
+        // interval restart happening while a request walks the list.
+        let provider = AlwaysRearmingSourceProvider(
+            wrapping: Self.apiSourceProvider(hosts: [firstHost, secondHost])
+        )
+        let client = self.createClient(
+            self.systemInfo,
+            apiSourceProvider: provider
+        )
+
+        let first = self.stubHost(firstHost, healthStatusCode: 500) { .serverDownResponse() }
+        let second = self.stubHost(secondHost, healthStatusCode: 500) { .serverDownResponse() }
+
+        let result: EmptyResponse? = waitUntilValue { completion in
+            client.perform(.init(method: .get, path: .mockPath)) { completion($0) }
+        }
+
+        expect(result).to(beFailure())
+        expect(first.requests.value + second.requests.value) == 5
+    }
+
+    func testRequestQueuedDuringAHealthCheckRunsAfterTheFailoverRetry() {
+        // While the probe is in flight the serial pipeline stays stalled, and the failover retry is
+        // requeued at the front: a request enqueued during the probe must run only after the retry.
+        let firstHost = "first-api.rc-test.com"
+        let secondHost = "second-api.rc-test.com"
+        let client = self.createClient(
+            self.systemInfo,
+            apiSourceProvider: Self.apiSourceProvider(hosts: [firstHost, secondHost])
+        )
+
+        let endpointHits: Atomic<[String]> = .init([])
+
+        stub(condition: isHost(firstHost) && isPath(Self.healthCheckPath)) { _ in
+            HTTPStubsResponse(data: Data(), statusCode: 503, headers: nil)
+                .responseTime(0.3)
+        }
+        stub(condition: isHost(firstHost) && !isPath(Self.healthCheckPath)) { request in
+            endpointHits.modify { $0.append("first:\(request.url?.path ?? "")") }
+            return .serverDownResponse()
+        }
+        stub(condition: isHost(secondHost) && !isPath(Self.healthCheckPath)) { request in
+            endpointHits.modify { $0.append("second:\(request.url?.path ?? "")") }
+            return .emptySuccessResponse()
+        }
+
+        let firstRequestPath = HTTPRequest.Path.mockPath.relativePath
+        let queuedRequestPath = HTTPRequest.Path.getCustomerInfo(appUserID: "queued-user").relativePath
+
+        let firstRequestCompleted: Atomic<Bool> = false
+        client.perform(.init(method: .get, path: .mockPath)) { (_: EmptyResponse) in
+            firstRequestCompleted.value = true
+        }
+        // Enqueued while the first request's attempt/probe is in flight.
+        let queuedResult: EmptyResponse? = waitUntilValue(timeout: .seconds(5)) { completion in
+            client.perform(.init(method: .get, path: .getCustomerInfo(appUserID: "queued-user"))) {
+                completion($0)
+            }
+        }
+
+        expect(queuedResult).to(beSuccess())
+        expect(firstRequestCompleted.value) == true
+        expect(endpointHits.value) == [
+            "first:\(firstRequestPath)",
+            "second:\(firstRequestPath)",
+            "second:\(queuedRequestPath)"
+        ]
+    }
+
+    func testRecordsAPISourceTimeoutBeforeHealthCheckCompletes() {
+        let host = "first-api.rc-test.com"
+        let healthCheckStarted = self.expectation(description: "Health check started")
+        let healthChecker = DelayedSourceHealthChecker(checkStarted: healthCheckStarted)
+        let client = self.createClient(
+            self.systemInfo,
+            apiSourceProvider: Self.apiSourceProvider(host: host),
+            sourceHealthChecker: healthChecker
+        )
+
+        stub(condition: isHost(host)) { _ in .timeoutResponse() }
+
+        let requestCompleted = self.expectation(description: "Request completed")
+        client.perform(.init(method: .get, path: .mockPath)) { (_: EmptyResponse) in
+            requestCompleted.fulfill()
+        }
+
+        self.wait(for: [healthCheckStarted], timeout: 1)
+
+        XCTAssertEqual(
+            self.timeoutManager.timeout(
+                host: host,
+                isFallbackHostRequest: false,
+                endpointSupportsFallbackURLs: false,
+                isProxied: false
+            ),
+            HTTPRequestTimeoutManager.Timeout.mainSourceNoFallbackReduced
+        )
+
+        healthChecker.complete(isHealthy: false)
+        self.wait(for: [requestCompleted], timeout: 1)
     }
 
     func testPassesHeaders() {
@@ -447,6 +899,27 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         }
 
         expect(header.value) == "false"
+    }
+
+    func testPassesIsSandboxTrueForSimulatedStoreAPIKeyEvenIfNotSandbox() {
+        let headerName = "X-Is-Sandbox"
+        self.systemInfo.stubbedIsSandbox = false
+        self.systemInfo.stubbedApiKeyValidationResult = .simulatedStore
+
+        let header: Atomic<String?> = nil
+
+        stub(condition: hasHeaderNamed(headerName)) { request in
+            header.value = request.value(forHTTPHeaderField: headerName)
+            return .emptySuccessResponse()
+        }
+
+        let request = HTTPRequest(method: .post([:]), path: .mockPath)
+
+        waitUntil { completion in
+            self.client.perform(request) { (_: EmptyResponse) in completion() }
+        }
+
+        expect(header.value) == "true"
     }
 
     func testAlwaysPassesIsDebugBuildHeaderInReleaseMode() {
@@ -870,7 +1343,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
 
         stub(condition: isPath(request.path)) { request in
             expect(request.allHTTPHeaderFields?[ETagManager.eTagRequestHeader.rawValue]) == eTag
-            expect(request.allHTTPHeaderFields?[ETagManager.eTagValidationTimeRequestHeader.rawValue])
+            expect(request.allHTTPHeaderFields?[ETagManager.lastRefreshTimeRequestHeader.rawValue])
             == eTagValidationTime.millisecondsSince1970.description
 
             return HTTPStubsResponse(data: responseData,
@@ -893,7 +1366,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
     }
 
     func testRemoteConfigFallbackSendsETagHeaders() {
-        let path = HTTPRequest.FallbackPath.remoteConfig(domain: "app")
+        let path = HTTPRequest.Path.remoteConfigFallback(domain: "app")
         let request = HTTPRequest(method: .get, path: path)
         let responseData = "{\"domain\":\"app\",\"manifest\":\"test\",\"active_topics\":[],\"topics\":{}}".asData
         let eTag = "fallback-etag"
@@ -903,7 +1376,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
 
         stub(condition: isPath(path)) { request in
             expect(request.allHTTPHeaderFields?[ETagManager.eTagRequestHeader.rawValue]) == eTag
-            expect(request.allHTTPHeaderFields?[ETagManager.eTagValidationTimeRequestHeader.rawValue])
+            expect(request.allHTTPHeaderFields?[ETagManager.lastRefreshTimeRequestHeader.rawValue])
             == eTagValidationTime.millisecondsSince1970.description
 
             return HTTPStubsResponse(
@@ -928,7 +1401,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
     }
 
     func testRemoteConfigFallbackGetsCachedResponseWhenStatusCodeIsNotModified() {
-        let path = HTTPRequest.FallbackPath.remoteConfig(domain: "app")
+        let path = HTTPRequest.Path.remoteConfigFallback(domain: "app")
         let request = HTTPRequest(method: .get, path: path)
         let cachedResponseData = """
         {"domain":"app","manifest":"cached","active_topics":[],"topics":{}}
@@ -1430,23 +1903,26 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
 
     // MARK: Dynamic timeout management
 
-    func testRecordsSuccessOnMainBackendAfterSuccessfulRequestToMainBackend() {
+    func testRecordsSuccessOnMainBackendAfterSuccessfulRequestToMainBackend() throws {
         let request = HTTPRequest(method: .get, path: .getOfferings(appUserID: "test_user_id"))
+        let host = try XCTUnwrap(SystemInfo.apiBaseURL.host)
 
-        timeoutManager.recordRequestResult(.timeoutOnMainBackendForFallbackSupportedEndpoint)
+        timeoutManager.recordRequestResult(host: host, .mainSourceTimedOut)
 
         XCTAssertEqual(
             timeoutManager.timeout(
-                isFallback: false,
-                fallbackAvailable: true
+                host: host,
+                isFallbackHostRequest: false,
+                endpointSupportsFallbackURLs: true,
+                isProxied: false
             ),
-            HTTPRequestTimeoutManager.Timeout.reduced.rawValue
+            HTTPRequestTimeoutManager.Timeout.mainSourceSupportingFallbackReduced
         )
 
         stub(condition: isPath(request.path)) { request in
             XCTAssertEqual(
                 request.timeoutInterval,
-                HTTPRequestTimeoutManager.Timeout.reduced.rawValue
+                HTTPRequestTimeoutManager.Timeout.mainSourceSupportingFallbackReduced
             )
             return .emptySuccessResponse()
         }
@@ -1455,12 +1931,15 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
             self.client.perform(request) { (_: DataResponse) in completion() }
         }
 
+        // The successful main-source response cleared this host's timeout entry.
         XCTAssertEqual(
             timeoutManager.timeout(
-                isFallback: false,
-                fallbackAvailable: true
+                host: host,
+                isFallbackHostRequest: false,
+                endpointSupportsFallbackURLs: true,
+                isProxied: false
             ),
-            HTTPRequestTimeoutManager.Timeout.mainBackendRequestSupportingFallback.rawValue
+            HTTPRequestTimeoutManager.Timeout.mainSourceSupportingFallback
         )
     }
 
@@ -1468,13 +1947,13 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         let request = HTTPRequest(method: .get, path: .getOfferings(appUserID: "test_user_id"))
 
         // main request
-        let url = try XCTUnwrap(request.path.url?.absoluteString)
+        let url = try XCTUnwrap(request.path.url(preferIAMPath: self.tokenManager.enabled)?.absoluteString)
         stub(condition: isAbsoluteURLString(url)) { request in
 
-            // Main backend request should use the default for a main backend request supporting a fallback
+            // Main-source request supporting a fallback should use the base tier for that kind
             XCTAssertEqual(
                 request.timeoutInterval,
-                HTTPRequestTimeoutManager.Timeout.mainBackendRequestSupportingFallback.rawValue
+                HTTPRequestTimeoutManager.Timeout.mainSourceSupportingFallback
             )
             return .timeoutResponse()
         }
@@ -1483,8 +1962,8 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         let fallbackUrl = try XCTUnwrap(request.path.fallbackUrls.first?.absoluteString)
         stub(condition: isAbsoluteURLString(fallbackUrl)) { request in
 
-            // Make sure it uses the default timeout because it's a fallback request
-            XCTAssertEqual(request.timeoutInterval, self.defaultRequestTimeout)
+            // Fallback-host requests use the flat tier
+            XCTAssertEqual(request.timeoutInterval, HTTPRequestTimeoutManager.Timeout.flat)
             return .emptySuccessResponse()
         }
 
@@ -1493,14 +1972,18 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         }
     }
 
-    func testRecordsOtherResultWhenTimeoutOccursOnMainBackendWithEndpointNotSupportingFallback() {
+    func testRecordsTimeoutWhenTimeoutOccursOnMainSourceEndpointNotSupportingFallback() throws {
         let request = HTTPRequest(method: .get, path: .logIn)
+        let host = try XCTUnwrap(SystemInfo.apiBaseURL.host)
 
         // main request
         stub(condition: isPath(request.path)) { request in
 
-            // Main backend request should use the default since it doesn't support a fallback
-            XCTAssertEqual(request.timeoutInterval, self.defaultRequestTimeout)
+            // Main-source request to an endpoint without fallback support should use its base tier
+            XCTAssertEqual(
+                request.timeoutInterval,
+                HTTPRequestTimeoutManager.Timeout.mainSourceNoFallback
+            )
             return .timeoutResponse()
         }
 
@@ -1508,28 +1991,135 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
             self.client.perform(request) { (_: DataResponse) in completion() }
         }
 
-        // Make sure it uses the default timeout because it doesn't support fallback requests
-        XCTAssertEqual(timeoutManager.timeout(isFallback: false, fallbackAvailable: false), self.defaultRequestTimeout)
-
-        // Make sure it uses the default timeout for backend requests suppoting fallback
+        // The timeout is recorded for this host even though the endpoint has no fallback support,
+        // so subsequent main-source requests to this host use the reduced tiers.
         XCTAssertEqual(
-            timeoutManager.timeout(isFallback: false, fallbackAvailable: true),
-            HTTPRequestTimeoutManager.Timeout.mainBackendRequestSupportingFallback.rawValue
+            timeoutManager.timeout(
+                host: host,
+                isFallbackHostRequest: false,
+                endpointSupportsFallbackURLs: false,
+                isProxied: false
+            ),
+            HTTPRequestTimeoutManager.Timeout.mainSourceNoFallbackReduced
+        )
+        XCTAssertEqual(
+            timeoutManager.timeout(
+                host: host,
+                isFallbackHostRequest: false,
+                endpointSupportsFallbackURLs: true,
+                isProxied: false
+            ),
+            HTTPRequestTimeoutManager.Timeout.mainSourceSupportingFallbackReduced
         )
     }
 
-    func testRecordsOtherResultWhenRequestFailsWithoutTimeout() {
-        let request = HTTPRequest(method: .get, path: .getProductEntitlementMapping)
+    func testRemoteConfigFallbackPathUsesFlatTimeoutAndDoesNotArmMemory() throws {
+        // The domain layer aims this path at a fallback host, so it must get the flat fallback tier
+        // rather than the aggressive main-source tiers.
+        let path = HTTPRequest.Path.remoteConfigFallback(domain: "app")
+        let request = HTTPRequest(method: .get, path: path)
+        let host = try XCTUnwrap(path.serverHostURL.host)
 
-        timeoutManager.recordRequestResult(.timeoutOnMainBackendForFallbackSupportedEndpoint)
+        let url = try XCTUnwrap(request.path.url(preferIAMPath: self.tokenManager.enabled)?.absoluteString)
+        stub(condition: isAbsoluteURLString(url)) { request in
+            XCTAssertEqual(request.timeoutInterval, HTTPRequestTimeoutManager.Timeout.flat)
+            return .timeoutResponse()
+        }
+
+        waitUntil { completion in
+            self.client.perform(request) { (_: DataResponse) in completion() }
+        }
+
+        // A timeout against a fallback host says nothing about the main source, so the host stays on
+        // its base tier.
+        XCTAssertEqual(
+            timeoutManager.timeout(
+                host: host,
+                isFallbackHostRequest: false,
+                endpointSupportsFallbackURLs: false,
+                isProxied: false
+            ),
+            HTTPRequestTimeoutManager.Timeout.mainSourceNoFallback
+        )
+    }
+
+    func testRemoteConfigFallbackSuccessDoesNotClearMainSourceMemory() throws {
+        let path = HTTPRequest.Path.remoteConfigFallback(domain: "app")
+        let request = HTTPRequest(method: .get, path: path)
+        let host = try XCTUnwrap(path.serverHostURL.host)
+
+        timeoutManager.recordRequestResult(host: host, .mainSourceTimedOut)
+
+        let url = try XCTUnwrap(request.path.url(preferIAMPath: self.tokenManager.enabled)?.absoluteString)
+        stub(condition: isAbsoluteURLString(url)) { _ in
+            return .emptySuccessResponse()
+        }
+
+        waitUntil { completion in
+            self.client.perform(request) { (_: DataResponse) in completion() }
+        }
+
+        // A fallback-host response is no evidence that the main source recovered, so the recorded
+        // timeout must survive it.
+        XCTAssertEqual(
+            timeoutManager.timeout(
+                host: host,
+                isFallbackHostRequest: false,
+                endpointSupportsFallbackURLs: false,
+                isProxied: false
+            ),
+            HTTPRequestTimeoutManager.Timeout.mainSourceNoFallbackReduced
+        )
+    }
+
+    func testClearsMainSourceMemoryWhenASuccessfulResponseFailsToDecode() throws {
+        struct CustomResponse: Decodable, HTTPResponseBody {
+            let data: String
+        }
+
+        let request = HTTPRequest(method: .get, path: .mockPath)
+        let host = try XCTUnwrap(SystemInfo.apiBaseURL.host)
+
+        timeoutManager.recordRequestResult(host: host, .mainSourceTimedOut)
+
+        stub(condition: isPath(request.path)) { _ in
+            HTTPStubsResponse(data: "{this is not JSON.csdsd".asData, statusCode: .success, headers: nil)
+        }
+
+        let result = waitUntilValue { completion in
+            self.client.perform(request) { (response: VerifiedHTTPResponse<CustomResponse>.Result) in
+                completion(response)
+            }
+        }
+
+        expect(result).to(beFailure())
+
+        // The host answered in time and only its payload was unusable, so its entry is cleared and the
+        // next request goes back to the base tier.
+        XCTAssertEqual(
+            timeoutManager.timeout(
+                host: host,
+                isFallbackHostRequest: false,
+                endpointSupportsFallbackURLs: false,
+                isProxied: false
+            ),
+            HTTPRequestTimeoutManager.Timeout.mainSourceNoFallback
+        )
+    }
+
+    func testRecordsOtherResultWhenRequestFailsWithoutTimeout() throws {
+        let request = HTTPRequest(method: .get, path: .getProductEntitlementMapping)
+        let host = try XCTUnwrap(SystemInfo.apiBaseURL.host)
+
+        timeoutManager.recordRequestResult(host: host, .mainSourceTimedOut)
 
         // main request
         stub(condition: isPath(request.path)) { request in
 
-            // Main backend request should use the reduced timeout since it timed out before and supports fallback
+            // Main-source request should use the reduced timeout since it timed out before and supports fallback
             XCTAssertEqual(
                 request.timeoutInterval,
-                HTTPRequestTimeoutManager.Timeout.reduced.rawValue
+                HTTPRequestTimeoutManager.Timeout.mainSourceSupportingFallbackReduced
             )
             return .notFoundRespoonse()
         }
@@ -1540,8 +2130,13 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
 
         // Still reduced timeout because error was not a timeout
         XCTAssertEqual(
-            timeoutManager.timeout(isFallback: false, fallbackAvailable: true),
-            HTTPRequestTimeoutManager.Timeout.reduced.rawValue
+            timeoutManager.timeout(
+                host: host,
+                isFallbackHostRequest: false,
+                endpointSupportsFallbackURLs: true,
+                isProxied: false
+            ),
+            HTTPRequestTimeoutManager.Timeout.mainSourceSupportingFallbackReduced
         )
     }
 
@@ -1549,12 +2144,12 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         let request = HTTPRequest(method: .get, path: .getProductEntitlementMapping)
 
         // main request fails with server error (triggers fallback)
-        let url = try XCTUnwrap(request.path.url?.absoluteString)
+        let url = try XCTUnwrap(request.path.url(preferIAMPath: self.tokenManager.enabled)?.absoluteString)
         stub(condition: isAbsoluteURLString(url)) { request in
-            // Main backend request should use the default timeout for a request supporting fallback
+            // Main-source request should use the base tier for a request supporting fallback
             XCTAssertEqual(
                 request.timeoutInterval,
-                HTTPRequestTimeoutManager.Timeout.mainBackendRequestSupportingFallback.rawValue
+                HTTPRequestTimeoutManager.Timeout.mainSourceSupportingFallback
             )
             return .serverDownResponse()
         }
@@ -1562,75 +2157,93 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         // fallback request succeeds
         let fallbackUrl = try XCTUnwrap(request.path.fallbackUrls.first?.absoluteString)
         stub(condition: isAbsoluteURLString(fallbackUrl)) { request in
-            // Fallback request should use the default timeout
-            XCTAssertEqual(request.timeoutInterval, self.defaultRequestTimeout)
+            // Fallback-host requests use the flat tier
+            XCTAssertEqual(request.timeoutInterval, HTTPRequestTimeoutManager.Timeout.flat)
             return .emptySuccessResponse()
         }
+
+        let host = try XCTUnwrap(SystemInfo.apiBaseURL.host)
 
         waitUntil { completion in
             self.client.perform(request) { (_: DataResponse) in completion() }
         }
 
-        // Timeout should remain at mainBackendRequestSupportingFallback because .other doesn't change the timeout state
+        // Timeout should remain at the base tier because a non-timeout error doesn't record a timeout
         XCTAssertEqual(
-            timeoutManager.timeout(isFallback: false, fallbackAvailable: true),
-            HTTPRequestTimeoutManager.Timeout.mainBackendRequestSupportingFallback.rawValue
+            timeoutManager.timeout(
+                host: host,
+                isFallbackHostRequest: false,
+                endpointSupportsFallbackURLs: true,
+                isProxied: false
+            ),
+            HTTPRequestTimeoutManager.Timeout.mainSourceSupportingFallback
         )
     }
 
     func testFullHTTPRequestTimeoutFlow() async {
 
-        enum MainBackendTimeoutRequestPath: HTTPRequestPath {
+        enum MainBackendTimeoutRequestPath {
+
+            static let first = HTTPRequest.Path(name: "Test",
+                                                serverHostURL: serverHostURL,
+                                                authenticated: false,
+                                                etagBehavior: .ignore,
+                                                supportsSignatureVerification: false,
+                                                needsNonceForSigning: false,
+                                                pathComponent: "/first",
+                                                fallbackURLs: [
+                                                    URL(string: "https://this-is-a-fallback.com/first-fallback")!
+                                                ])
+
+            static let second = HTTPRequest.Path(name: "Test",
+                                                 serverHostURL: serverHostURL,
+                                                 authenticated: false,
+                                                 etagBehavior: .ignore,
+                                                 supportsSignatureVerification: false,
+                                                 needsNonceForSigning: false,
+                                                 pathComponent: "/second",
+                                                 fallbackURLs: [
+                                                     URL(string: "https://this-is-a-fallback.com/second-fallback")!
+                                                 ])
+
             static let serverHostURL = URL(string: "http://this-is-a-main-host.com")!
-
-            case first
-            case second
-
-            var authenticated: Bool { false }
-            var shouldSendEtag: Bool { false }
-            var supportsSignatureVerification: Bool { false }
-            var needsNonceForSigning: Bool { false }
-            var name: String { "Test" }
-            var relativePath: String {
-                switch self {
-                case .first: return "/first"
-                case .second: return "/second"
-                }
-            }
-
-            var fallbackUrls: [URL] {
-                [URL(string: "https://this-is-a-fallback.com/\(relativePath)-fallback")!]
-            }
         }
 
         let firstRequest = HTTPRequest(
             method: .get,
-            requestPath: MainBackendTimeoutRequestPath.first
+            path: MainBackendTimeoutRequestPath.first
         )
 
         let secondRequest = HTTPRequest(
             method: .get,
-            requestPath: MainBackendTimeoutRequestPath.second
+            path: MainBackendTimeoutRequestPath.second
         )
 
-        // The initial request to the main backend should use the value for a request
-        // to the main backend that supports fallback
+        let host = MainBackendTimeoutRequestPath.serverHostURL.host!
+
+        // The initial request to the main source should use the base tier for a request
+        // supporting fallback
         XCTAssertEqual(
-            self.timeoutManager.timeout(isFallback: false, fallbackAvailable: true),
-            HTTPRequestTimeoutManager.Timeout.mainBackendRequestSupportingFallback.rawValue
+            self.timeoutManager.timeout(
+                host: host,
+                isFallbackHostRequest: false,
+                endpointSupportsFallbackURLs: true,
+                isProxied: false
+            ),
+            HTTPRequestTimeoutManager.Timeout.mainSourceSupportingFallback
         )
 
-        stub(condition: isHost(MainBackendTimeoutRequestPath.serverHostURL.host!)) { _ in
+        stub(condition: isHost(host)) { _ in
             return .timeoutResponse()
         }
 
         // Stub request to the fallback URL
         var fallbackCalled = false
         stub(condition: isAbsoluteURLString(firstRequest.path.fallbackUrls.first!.absoluteString)) { request in
-            // The fallback request should use the default timeout
+            // Fallback-host requests use the flat tier
             XCTAssertEqual(
                 request.timeoutInterval,
-                self.defaultRequestTimeout
+                HTTPRequestTimeoutManager.Timeout.flat
             )
 
             fallbackCalled = true
@@ -1641,10 +2254,10 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         // Stub second request
         var secondRequestCalled = false
         stub(condition: isPath(secondRequest.path)) { request in
-            // The fallback request should use the default timeout
+            // The second request to the same (recently timed-out) host should use the reduced tier
             XCTAssertEqual(
                 request.timeoutInterval,
-                HTTPRequestTimeoutManager.Timeout.reduced.rawValue
+                HTTPRequestTimeoutManager.Timeout.mainSourceSupportingFallbackReduced
             )
 
             secondRequestCalled = true
@@ -1654,11 +2267,16 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
 
         await waitUntil { completion in
             self.client.perform(firstRequest) { (_: DataResponse) in
-                // A new request that supports fallback to the main backend
-                // should use the default timeout since previously a timeout was received
+                // A new main-source request to the same host should use the reduced tier since
+                // that host recently timed out
                 XCTAssertEqual(
-                    self.timeoutManager.timeout(isFallback: false, fallbackAvailable: true),
-                    HTTPRequestTimeoutManager.Timeout.reduced.rawValue
+                    self.timeoutManager.timeout(
+                        host: host,
+                        isFallbackHostRequest: false,
+                        endpointSupportsFallbackURLs: true,
+                        isProxied: false
+                    ),
+                    HTTPRequestTimeoutManager.Timeout.mainSourceSupportingFallbackReduced
                 )
 
                 // perform the second request after the first request has been finished
@@ -1691,10 +2309,9 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         let request = HTTPRequest(method: .get, path: .getOfferings(appUserID: "test_user_id"))
 
         stub(condition: isHost("proxy.revenuecat.com")) { request in
-            // With a proxy URL, the request should use the default timeout
-            // because fallback URLs are disabled and the short timeout is only
-            // useful when fallback can catch a timeout.
-            XCTAssertEqual(request.timeoutInterval, self.defaultRequestTimeout)
+            // With a proxy URL, the request should use a flat timeout because fallback URLs are
+            // disabled and the short timeout is only useful when fallback can catch a timeout.
+            XCTAssertEqual(request.timeoutInterval, HTTPRequestTimeoutManager.Timeout.flat)
             return .emptySuccessResponse()
         }
 
@@ -1717,21 +2334,42 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         // Recreate client so it picks up the proxy URL
         self.client = self.createClient()
 
-        // Simulate a previous timeout on the main backend
-        timeoutManager.recordRequestResult(.timeoutOnMainBackendForFallbackSupportedEndpoint)
+        // Simulate a previous timeout on the proxy host
+        timeoutManager.recordRequestResult(host: "proxy.revenuecat.com", .mainSourceTimedOut)
 
         let request = HTTPRequest(method: .get, path: .getOfferings(appUserID: "test_user_id"))
 
         stub(condition: isHost("proxy.revenuecat.com")) { request in
-            // Even after a previous timeout, with a proxy URL set the request
-            // should use the default timeout, not the reduced 2s timeout.
-            XCTAssertEqual(request.timeoutInterval, self.defaultRequestTimeout)
+            // Even after a previous timeout, with a proxy URL set the request should use a flat timeout,
+            // not a reduced tier (proxied requests never consult the memory).
+            XCTAssertEqual(request.timeoutInterval, HTTPRequestTimeoutManager.Timeout.flat)
             return .emptySuccessResponse()
         }
 
         waitUntil { completion in
             self.client.perform(request) { (_: DataResponse) in completion() }
         }
+    }
+
+    func testDoesNotPassAppleDeviceIdentifierWhenHeaderIsDisabled() {
+        let systemInfo = MockSystemInfo(finishTransactions: true, deviceIdentifierCollectionMode: .manualOnly)
+        systemInfo.stubbedIsSandbox = true
+        expect(systemInfo.identifierForVendor).toNot(beNil())
+        self.client = self.createClient(systemInfo)
+
+        let request = HTTPRequest(method: .post([:]), path: .mockPath)
+
+        let headers: [String: String]? = waitUntilValue { completion in
+            stub(condition: isPath(request.path)) { request in
+                completion(request.allHTTPHeaderFields)
+                return .emptySuccessResponse()
+            }
+
+            self.client.perform(request) { (_: EmptyResponse) in }
+        }
+
+        expect(headers).toNot(beEmpty())
+        expect(headers?.keys).toNot(contain("X-Apple-Device-Identifier"))
     }
 
     #if os(macOS) || targetEnvironment(macCatalyst)
@@ -1813,6 +2451,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         let systemInfo = SystemInfo(platformInfo: platformInfo,
                                     finishTransactions: true,
                                     apiKey: "api_key",
+                                    deviceIdentifierCollectionMode: .automatic,
                                     preferredLocalesProvider: .mock())
 
         self.client = self.createClient(systemInfo)
@@ -1854,6 +2493,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         let systemInfo = SystemInfo(platformInfo: platformInfo,
                                     finishTransactions: true,
                                     apiKey: "api_key",
+                                    deviceIdentifierCollectionMode: .automatic,
                                     preferredLocalesProvider: .mock())
         self.client = self.createClient(systemInfo)
 
@@ -1894,6 +2534,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         self.client = self.createClient(SystemInfo(platformInfo: nil,
                                                    finishTransactions: true,
                                                    apiKey: "api_key",
+                                                   deviceIdentifierCollectionMode: .automatic,
                                                    preferredLocalesProvider: .mock()))
 
         waitUntil { completion in
@@ -1909,6 +2550,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
                                     finishTransactions: true,
                                     apiKey: "api_key",
                                     dangerousSettings: .init(uiPreviewMode: true),
+                                    deviceIdentifierCollectionMode: .automatic,
                                     preferredLocalesProvider: .mock())
         self.client = self.createClient(systemInfo)
 
@@ -1934,6 +2576,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
                                     finishTransactions: true,
                                     apiKey: "api_key",
                                     dangerousSettings: .init(uiPreviewMode: false),
+                                    deviceIdentifierCollectionMode: .automatic,
                                     preferredLocalesProvider: .mock())
         self.client = self.createClient(systemInfo)
 
@@ -2006,6 +2649,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         self.client = self.createClient(SystemInfo(platformInfo: nil,
                                                    finishTransactions: false,
                                                    apiKey: "api_key",
+                                                   deviceIdentifierCollectionMode: .automatic,
                                                    preferredLocalesProvider: .mock()))
 
         waitUntil { completion in
@@ -2515,6 +3159,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
                     autoSyncPurchases: true,
                     internalSettings: DangerousSettings.Internal(forceServerErrorStrategy: .allServersDown)
                 ),
+                deviceIdentifierCollectionMode: .automatic,
                 preferredLocalesProvider: .mock()
             )
         )
@@ -2557,6 +3202,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
                     autoSyncPurchases: true,
                     internalSettings: DangerousSettings.Internal(forceServerErrorStrategy: nil)
                 ),
+                deviceIdentifierCollectionMode: .automatic,
                 preferredLocalesProvider: .mock()
             )
         )
@@ -2568,7 +3214,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         expect(response).to(beSuccess())
     }
 
-    func testforceServerErrorStrategyAlwaysFalseCallsTheOriginalPath() throws {
+    func testforceServerErrorStrategyPerformingRequestCallsTheOriginalPath() throws {
         let path: HTTPRequest.Path = .logIn
 
         let mockedResponse = BodyWithDate(data: "test", requestDate: Date())
@@ -2594,9 +3240,10 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
                 dangerousSettings: .init(
                     autoSyncPurchases: true,
                     internalSettings: DangerousSettings.Internal(forceServerErrorStrategy: .init { _ in
-                        return false
+                        return .performRequest
                     })
                 ),
+                deviceIdentifierCollectionMode: .automatic,
                 preferredLocalesProvider: .mock()
             )
         )
@@ -2618,11 +3265,12 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         let responseData = "{\"message\": \"something is great up in the cloud\"}".asData
 
         stub(condition: isPath(pathA)) { _ in
+            let locationValue = pathB.url(preferIAMPath: self.tokenManager.enabled)!.absoluteString
             return HTTPStubsResponse(
                 data: .init(),
                 statusCode: .temporaryRedirect,
                 headers: [
-                    HTTPClient.ResponseHeader.location.rawValue: pathB.url!.absoluteString
+                    HTTPClient.ResponseHeader.location.rawValue: locationValue
                 ]
             )
         }
@@ -2642,7 +3290,8 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
         expect(response?.value?.body) == responseData
 
         self.logger.verifyMessageWasLogged(
-            "Performing redirect from '\(pathA.url!.absoluteString)' to '\(pathB.url!.absoluteString)'",
+            "Performing redirect from '\(pathA.url(preferIAMPath: self.tokenManager.enabled)!.absoluteString)' " +
+            "to '\(pathB.url(preferIAMPath: self.tokenManager.enabled)!.absoluteString)'",
             level: .debug
         )
     }
@@ -2722,6 +3371,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
             nil,
             .backend,
             .notRequested,
+            nil,
             false,
             nil
         )))
@@ -2762,6 +3412,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
             7225,
             nil,
             .notRequested,
+            nil,
             false,
             .other
         )))
@@ -2803,6 +3454,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
             nil,
             nil,
             .notRequested,
+            nil,
             false,
             .timeout
         )))
@@ -2844,6 +3496,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
             nil,
             nil,
             .notRequested,
+            nil,
             false,
             .noNetwork
         )))
@@ -2898,6 +3551,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
             0,
             nil,
             .notRequested,
+            nil,
             false,
             .other
         )))
@@ -2910,6 +3564,7 @@ final class HTTPClientTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTim
             nil,
             .backend,
             .notRequested,
+            nil,
             false,
             nil
         )))
@@ -2950,9 +3605,22 @@ extension HTTPClientTests {
         expect(secondRetriedRequest.fallbackUrlIndex).to(equal(0))
     }
 
+    func testRequestPathUsesRegularPathWhenIAMPathNotPreferred() {
+        let request = buildEmptyRequest(isRetryable: true, preferIAMPath: false)
+
+        expect(request.path) == "/v1/subscribers/abc123"
+    }
+
+    func testRequestPathUsesIAMPathWhenIAMPathPreferred() {
+        let request = buildEmptyRequest(isRetryable: true, preferIAMPath: true)
+
+        expect(request.path) == "/v1/customer"
+    }
+
     private func buildEmptyRequest(
         isRetryable: Bool,
-        hasFallbackUrls: Bool = false
+        hasFallbackUrls: Bool = false,
+        preferIAMPath: Bool = false
     ) -> HTTPClient.Request {
         let completionHandler: HTTPClient.Completion<CustomerInfo> = { _ in return }
 
@@ -2972,6 +3640,7 @@ extension HTTPClientTests {
             authHeaders: .init(),
             defaultHeaders: .init(),
             verificationMode: .default,
+            preferIAMPath: preferIAMPath,
             internalSettings: DangerousSettings.Internal.default,
             completionHandler: completionHandler
         )
@@ -3883,8 +4552,8 @@ extension HTTPClientTests {
 // swiftlint:disable line_length
 
 private func matchTrackParams(
-    _ data: (String, String?, TimeInterval, Bool, Int, Int?, HTTPResponseOrigin?, VerificationResult, Bool, ConnectionErrorReason?)
-) -> Nimble.Predicate<(String, String?, TimeInterval, Bool, Int, Int?, HTTPResponseOrigin?, VerificationResult, Bool, ConnectionErrorReason?)> {
+    _ data: (String, String?, TimeInterval, Bool, Int, Int?, HTTPResponseOrigin?, SignatureVerificationResult, Date?, Bool, ConnectionErrorReason?)
+) -> Nimble.Predicate<(String, String?, TimeInterval, Bool, Int, Int?, HTTPResponseOrigin?, SignatureVerificationResult, Date?, Bool, ConnectionErrorReason?)> {
     return .init {
         let other = try $0.evaluate()
         let timeInterval = other?.2 ?? -1
@@ -3897,7 +4566,8 @@ private func matchTrackParams(
                        other?.6 == data.6 &&
                        other?.7 == data.7 &&
                        other?.8 == data.8 &&
-                       other?.9 == data.9)
+                       other?.9 == data.9 &&
+                       other?.10 == data.10)
 
         return .init(bool: matches, message: .fail("Diagnostics tracked params do not match"))
     }
@@ -3906,7 +4576,7 @@ private func matchTrackParams(
 // swiftlint:enable large_tuple
 // swiftlint:enable line_length
 
-func isPath(_ path: HTTPRequestPath) -> HTTPStubsTestBlock {
+func isPath(_ path: HTTPRequest.Path) -> HTTPStubsTestBlock {
     return isPath(path.relativePath)
 }
 
@@ -4054,6 +4724,7 @@ final class HTTPClientTimeoutManagerTests: BaseHTTPClientTests<MockETagManager, 
 
     override func setUpWithError() throws {
         self.eTagManager = MockETagManager()
+        self.tokenManager = MockTokenManager()
         let mockTimeoutManager = MockHTTPRequestTimeoutManager(defaultTimeout: defaultRequestTimeout)
         self.timeoutManager = mockTimeoutManager
 
@@ -4066,7 +4737,7 @@ final class HTTPClientTimeoutManagerTests: BaseHTTPClientTests<MockETagManager, 
         let request = HTTPRequest(method: .get, path: .getOfferings(appUserID: "test_user_id"))
 
         // main request times out
-        let url = try XCTUnwrap(request.path.url?.absoluteString)
+        let url = try XCTUnwrap(request.path.url(preferIAMPath: self.tokenManager.enabled)?.absoluteString)
         stub(condition: isAbsoluteURLString(url)) { _ in
             return .timeoutResponse()
         }
@@ -4084,14 +4755,14 @@ final class HTTPClientTimeoutManagerTests: BaseHTTPClientTests<MockETagManager, 
         // Assert that the correct event was recorded
         expect(self.timeoutManager.recordedResults).to(haveCount(2))
         expect(self.timeoutManager.recordedResults) == [
-            .timeoutOnMainBackendForFallbackSupportedEndpoint,
+            .mainSourceTimedOut,
             .other
         ]
     }
 
-    /// Verifies that when a timeout occurs on the main backend for an endpoint that does NOT support fallback,
-    /// the HTTPClient records the "other" event
-    func testRecordsOtherResultWhenTimeoutOccursOnEndpointWithoutFallbackSupport() {
+    /// Verifies that when a timeout occurs on the main source for an endpoint that does NOT support fallback,
+    /// the HTTPClient still records the timeout.
+    func testRecordsMainSourceTimedOutWhenTimeoutOccursOnEndpointWithoutFallbackSupport() {
         let request = HTTPRequest(method: .get, path: .logIn)
 
         stub(condition: isPath(request.path)) { _ in
@@ -4102,9 +4773,38 @@ final class HTTPClientTimeoutManagerTests: BaseHTTPClientTests<MockETagManager, 
             self.client.perform(request) { (_: DataResponse) in completion() }
         }
 
-        // Assert that the "other" event was recorded
+        // Assert that the timeout event was recorded even though the endpoint has no fallback support
         expect(self.timeoutManager.recordedResults).to(haveCount(1))
-        expect(self.timeoutManager.recordedResults.first) == .other
+        expect(self.timeoutManager.recordedResults.first) == .mainSourceTimedOut
+    }
+
+    func testRecordsEachAPISourceAttemptOnceWhenMultipleSourcesTimeOut() {
+        let firstHost = "first-api.rc-test.com"
+        let secondHost = "second-api.rc-test.com"
+        let healthChecker = MockSourceHealthChecker()
+        healthChecker.stubbedIsHealthy.value = false
+        let sourceProvider = RemoteConfigSourceProvider(
+            topicStore: APISourceTopicStore(urls: [
+                "https://\(firstHost)/",
+                "https://\(secondHost)/"
+            ])
+        )
+        let client = self.createClient(
+            self.systemInfo,
+            apiSourceProvider: sourceProvider,
+            sourceHealthChecker: healthChecker
+        )
+
+        stub(condition: isHost(firstHost) || isHost(secondHost)) { _ in .timeoutResponse() }
+
+        let result: EmptyResponse? = waitUntilValue { completion in
+            client.perform(.init(method: .get, path: .mockPath)) { completion($0) }
+        }
+
+        expect(result).to(beFailure())
+        expect(healthChecker.checkedSourceURLs.value.map(\.host)) == [firstHost, secondHost]
+        expect(self.timeoutManager.recordedHosts) == [firstHost, secondHost]
+        expect(self.timeoutManager.recordedResults) == [.mainSourceTimedOut, .mainSourceTimedOut]
     }
 
     /// Verifies that when a request fails with a non-timeout error,
@@ -4131,7 +4831,7 @@ final class HTTPClientTimeoutManagerTests: BaseHTTPClientTests<MockETagManager, 
         let request = HTTPRequest(method: .get, path: .getProductEntitlementMapping)
 
         // main request fails with server error (triggers fallback)
-        let url = try XCTUnwrap(request.path.url?.absoluteString)
+        let url = try XCTUnwrap(request.path.url(preferIAMPath: self.tokenManager.enabled)?.absoluteString)
         stub(condition: isAbsoluteURLString(url)) { _ in
             return .serverDownResponse()
         }
@@ -4175,43 +4875,273 @@ extension HTTPClientTests {
     /// A real `RemoteConfigSourceProvider` whose only API source is `https://<host>/`, so the resolved
     /// base host is unambiguously provider-driven rather than the default `serverHostURL`.
     fileprivate static func apiSourceProvider(host: String) -> RemoteConfigSourceProvider {
-        return RemoteConfigSourceProvider(topicStore: SingleAPISourceTopicStore(url: "https://\(host)/"))
+        return self.apiSourceProvider(hosts: [host])
     }
 
-    /// A `MockSystemInfo` with the `usesRemoteConfigAPISources` dangerous setting enabled, so API source
-    /// host resolution is active. The setting is disabled by default, which would otherwise pin requests
-    /// to `serverHostURL` regardless of the injected provider.
-    fileprivate func systemInfoUsingAPISources() -> MockSystemInfo {
-        return MockSystemInfo(
-            finishTransactions: true,
-            dangerousSettings: DangerousSettings(
-                autoSyncPurchases: true,
-                internalSettings: DangerousSettings.Internal(usesRemoteConfigAPISources: true)
-            )
+    /// A real `RemoteConfigSourceProvider` whose API sources are `https://<host>/` in the given
+    /// (priority) order.
+    fileprivate static func apiSourceProvider(hosts: [String]) -> RemoteConfigSourceProvider {
+        return RemoteConfigSourceProvider(
+            topicStore: APISourceTopicStore(urls: hosts.map { "https://\($0)/" })
         )
     }
 
 }
 
-/// A minimal `sources` topic store exposing a single API source, matching the backend topic shape.
-private final class SingleAPISourceTopicStore: RemoteConfigTopicStoreType {
+/// Re-arms the wrapped provider's exhausted list on every read, simulating a topic rebuild or
+/// interval restart happening while a request walks the list. Used to exercise the API source
+/// attempt cap.
+private final class AlwaysRearmingSourceProvider: RemoteConfigSourceProviderType {
 
-    private let url: String
+    private let wrapped: RemoteConfigSourceProvider
 
-    init(url: String) {
-        self.url = url
+    init(wrapping provider: RemoteConfigSourceProvider) {
+        self.wrapped = provider
+    }
+
+    func getCurrent(for purpose: RemoteConfigSourceHandle.Purpose) -> RemoteConfigSourceHandle? {
+        self.wrapped.restartIfExhausted(for: purpose)
+        return self.wrapped.getCurrent(for: purpose)
+    }
+
+    func reportUnhealthy(_ handle: RemoteConfigSourceHandle) {
+        self.wrapped.reportUnhealthy(handle)
+    }
+
+    func restart(for purpose: RemoteConfigSourceHandle.Purpose) {
+        self.wrapped.restart(for: purpose)
+    }
+
+    @discardableResult
+    func restartIfExhausted(for purpose: RemoteConfigSourceHandle.Purpose) -> Bool {
+        return self.wrapped.restartIfExhausted(for: purpose)
+    }
+
+}
+
+private final class DelayedSourceHealthChecker: SourceHealthCheckerType, @unchecked Sendable {
+
+    private let checkStarted: XCTestExpectation
+    private let lock = Lock()
+    private var pendingCompletion: (@Sendable (Bool) -> Void)?
+
+    init(checkStarted: XCTestExpectation) {
+        self.checkStarted = checkStarted
+    }
+
+    func checkHealth(ofSourceBaseURL _: URL, completion: @escaping @Sendable (Bool) -> Void) {
+        self.lock.perform {
+            self.pendingCompletion = completion
+        }
+        self.checkStarted.fulfill()
+    }
+
+    func complete(isHealthy: Bool) {
+        let completion = self.lock.perform {
+            let completion = self.pendingCompletion
+            self.pendingCompletion = nil
+            return completion
+        }
+        completion?(isHealthy)
+    }
+
+}
+
+// MARK: - HTTPClient Token Refresh Tests
+
+/// Exercises `HTTPClient`'s token refresh with a real, enabled `TokenManager`.
+final class HTTPClientTokenRefreshTests: BaseHTTPClientTests<MockETagManager, HTTPRequestTimeoutManager> {
+
+    private var userProvider: MockCurrentUserProvider!
+
+    override func setUpWithError() throws {
+        self.eTagManager = MockETagManager()
+        self.userProvider = MockCurrentUserProvider(mockAppUserID: "user-a")
+        let tokenManager = TokenManager(enabled: true, storage: MockSecureItemStorage())
+        tokenManager.currentUserProvider = self.userProvider
+        self.tokenManager = tokenManager
+        self.timeoutManager = HTTPRequestTimeoutManager(
+            networkTimeout: .default,
+            dateProvider: MockCurrentDateProvider()
+        )
+
+        try super.setUpWithError()
+    }
+
+    func testRefreshThatFinishesAfterAUserChangeDoesNotLeakThePreviousUsersTokens() {
+        self.tokenManager.saveTokens(refreshToken: "a-refresh", accessToken: "a-access", idToken: "a-id",
+                                     for: "user-a")
+
+        // with IAM, the customer path has no app user ID, so requests are told apart by their bearer token
+        let customerPath = HTTPRequest.Path.getCustomerInfo(appUserID: "user-a").relativeIAMPath
+        let customerAuthorizations: Atomic<[String?]> = .init([])
+        stub(condition: isPath(customerPath)) { request in
+            let authorization = request.value(forHTTPHeaderField: HTTPClient.RequestHeader.authorization.rawValue)
+            let count = customerAuthorizations.modify { (authorizations: inout [String?]) -> Int in
+                authorizations.append(authorization)
+                return authorizations.count
+            }
+            return count == 1
+                ? HTTPStubsResponse(data: Data(), statusCode: 401, headers: nil)
+                : .emptySuccessResponse()
+        }
+
+        let refreshHits: Atomic<Int> = .init(0)
+        stub(condition: isPath(HTTPRequest.Path.tokenRefresh.relativeIAMPath)) { _ in
+            refreshHits.increment()
+            // logIn finishes for user B while A's refresh is in flight
+            self.tokenManager.saveTokens(refreshToken: "b-refresh", accessToken: "b-access", idToken: "b-id",
+                                         for: "user-b")
+            self.userProvider.mockAppUserID = "user-b"
+            return HTTPStubsResponse(data: Self.tokenRefreshResponseData, statusCode: 200, headers: nil)
+        }
+
+        let userAResult: DataResponse? = waitUntilValue { completion in
+            self.client.perform(HTTPRequest(method: .get, path: .getCustomerInfo(appUserID: "user-a"))) {
+                completion($0)
+            }
+        }
+
+        // A's request fails with its 401 instead of being retried with B's tokens
+        expect(userAResult).to(beFailure())
+        expect(refreshHits.value) == 1
+        expect(customerAuthorizations.value) == ["Bearer a-access"]
+
+        // B keeps its own tokens, and A keeps the ones the refresh rotated
+        expect(self.tokenManager.currentAccessToken) == "b-access"
+        expect(self.tokenManager.currentRefreshToken) == "b-refresh"
+        expect(self.tokenManager.currentIDToken) == "b-id"
+        expect(self.tokenManager.refreshToken(for: "user-a")) == "new-refresh-token"
+        expect(self.tokenManager.idToken(for: "user-a")) == "new-id-token"
+
+        // B's next request carries B's token
+        let userBResult: DataResponse? = waitUntilValue { completion in
+            self.client.perform(HTTPRequest(method: .get, path: .getCustomerInfo(appUserID: "user-b"))) {
+                completion($0)
+            }
+        }
+
+        expect(userBResult).to(beSuccess())
+        expect(customerAuthorizations.value) == ["Bearer a-access", "Bearer b-access"]
+        expect(refreshHits.value) == 1
+    }
+
+    func testRefreshTokensStoresTheNewTokensAndInvokesItsCompletion() {
+        self.tokenManager.saveTokens(refreshToken: "a-refresh", accessToken: "a-access", idToken: "a-id",
+                                     for: "user-a")
+
+        let refreshHits: Atomic<Int> = .init(0)
+        stub(condition: isPath(HTTPRequest.Path.tokenRefresh.relativeIAMPath)) { _ in
+            refreshHits.increment()
+            return HTTPStubsResponse(data: Self.tokenRefreshResponseData, statusCode: 200, headers: nil)
+        }
+
+        waitUntil { completed in
+            self.client.refreshTokens(for: "user-a") { completed() }
+        }
+
+        expect(refreshHits.value) == 1
+        expect(self.tokenManager.idToken(for: "user-a")) == "new-id-token"
+        expect(self.tokenManager.refreshToken(for: "user-a")) == "new-refresh-token"
+    }
+
+    func testRefreshTokensInvokesItsCompletionWhenTheRefreshFails() {
+        self.tokenManager.saveTokens(refreshToken: "a-refresh", accessToken: "a-access", idToken: "a-id",
+                                     for: "user-a")
+
+        stub(condition: isPath(HTTPRequest.Path.tokenRefresh.relativeIAMPath)) { _ in
+            return HTTPStubsResponse(data: Data(), statusCode: 400, headers: nil)
+        }
+
+        waitUntil { completed in
+            self.client.refreshTokens(for: "user-a") { completed() }
+        }
+
+        expect(self.tokenManager.idToken(for: "user-a")) == "a-id"
+    }
+
+    func testRefreshTokensInvokesItsCompletionWithoutARequestWhenThereIsNoRefreshToken() {
+        let refreshHits: Atomic<Int> = .init(0)
+        stub(condition: isPath(HTTPRequest.Path.tokenRefresh.relativeIAMPath)) { _ in
+            refreshHits.increment()
+            return HTTPStubsResponse(data: Self.tokenRefreshResponseData, statusCode: 200, headers: nil)
+        }
+
+        waitUntil { completed in
+            self.client.refreshTokens(for: "user-a") { completed() }
+        }
+
+        expect(refreshHits.value) == 0
+    }
+
+    func testRequestThatGetsA401WhileARefreshIsQueuedWaitsForItInsteadOfStallingTheQueue() {
+        self.tokenManager.saveTokens(refreshToken: "a-refresh", accessToken: "a-access", idToken: "a-id",
+                                     for: "user-a")
+
+        let customerPath = HTTPRequest.Path.getCustomerInfo(appUserID: "user-a").relativeIAMPath
+        let customerAuthorizations: Atomic<[String?]> = .init([])
+        stub(condition: isPath(customerPath)) { request in
+            let authorization = request.value(forHTTPHeaderField: HTTPClient.RequestHeader.authorization.rawValue)
+            let count = customerAuthorizations.modify { (authorizations: inout [String?]) -> Int in
+                authorizations.append(authorization)
+                return authorizations.count
+            }
+            return count == 1
+                ? HTTPStubsResponse(data: Data(), statusCode: 401, headers: nil)
+                : .emptySuccessResponse()
+        }
+
+        let refreshHits: Atomic<Int> = .init(0)
+        stub(condition: isPath(HTTPRequest.Path.tokenRefresh.relativeIAMPath)) { _ in
+            refreshHits.increment()
+            return HTTPStubsResponse(data: Self.tokenRefreshResponseData, statusCode: 200, headers: nil)
+        }
+
+        let customerResult: Atomic<DataResponse?> = .init(nil)
+        let refreshCompleted: Atomic<Bool> = .init(false)
+
+        // the customer request is in flight, so the refresh is queued behind it
+        self.client.perform(HTTPRequest(method: .get, path: .getCustomerInfo(appUserID: "user-a"))) {
+            customerResult.value = $0
+        }
+        self.client.refreshTokens(for: "user-a") { refreshCompleted.value = true }
+
+        expect(refreshCompleted.value).toEventually(beTrue())
+        expect(customerResult.value).toEventuallyNot(beNil())
+
+        // the 401 joined the queued refresh instead of starting a second one, and was then retried
+        expect(customerResult.value).to(beSuccess())
+        expect(refreshHits.value) == 1
+        expect(customerAuthorizations.value) == ["Bearer a-access", "Bearer new-access-token"]
+    }
+
+    private static let tokenRefreshResponseData = Data("""
+    {"access_token":"new-access-token","id_token":"new-id-token",\
+    "refresh_token":"new-refresh-token","scope":"openid","expires_in":3600}
+    """.utf8)
+
+}
+
+/// A minimal `sources` topic store exposing API sources in order (priority = index), matching the
+/// backend topic shape.
+private final class APISourceTopicStore: RemoteConfigTopicStoreType {
+
+    private let urls: [String]
+
+    init(urls: [String]) {
+        self.urls = urls
     }
 
     func topic(_ topic: RemoteConfigTopic) -> RemoteConfiguration.ConfigTopic? {
         guard topic == .sources else { return nil }
         return ["api": RemoteConfiguration.ConfigItem(content: [
-            "sources": .array([
+            "sources": .array(self.urls.enumerated().map { priority, url in
                 .object([
-                    "url": .string(self.url),
-                    "priority": .int(0),
+                    "url": .string(url),
+                    "priority": .int(priority),
                     "weight": .int(1)
                 ])
-            ])
+            })
         ])]
     }
 

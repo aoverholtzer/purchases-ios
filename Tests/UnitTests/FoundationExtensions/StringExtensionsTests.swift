@@ -27,16 +27,6 @@ class StringExtensionsTests: TestCase {
         expect(mangledAuthStatusPropertyName.rot13()) == "trackingAuthorizationStatus"
     }
 
-    func testCountOccurrences() {
-        expect("".countOccurences(of: " ")) == 0
-        expect("1".countOccurences(of: "2")) == 0
-        expect("1".countOccurences(of: "1")) == 1
-        expect("12345".countOccurences(of: "1")) == 1
-        expect("1234512345".countOccurences(of: "1")) == 2
-        expect("123\n123".countOccurences(of: "\n")) == 1
-        expect("123\n123\n".countOccurences(of: "\n")) == 2
-    }
-
     func testNotEmpty() {
         expect("".notEmpty).to(beNil())
         expect(" ".notEmpty) == " "
@@ -57,6 +47,15 @@ class StringExtensionsTests: TestCase {
         expect(" test ".trimmedAndEscaped) == "test"
         expect(" $RCAnonymousID:8252eb283bbc4453a3f81c978f1a6ee1 ".trimmedAndEscaped)
         == "$RCAnonymousID%3A8252eb283bbc4453a3f81c978f1a6ee1"
+    }
+
+    func testTrimmedAndEscapedForQuery() {
+        expect("".trimmedAndEscapedForQuery) == ""
+        expect(" test ".trimmedAndEscapedForQuery) == "test"
+        expect("$RCAnonymousID:8252eb283bbc4453a3f81c978f1a6ee1".trimmedAndEscapedForQuery)
+        == "$RCAnonymousID:8252eb283bbc4453a3f81c978f1a6ee1"
+        expect("user+tag@example.com".trimmedAndEscapedForQuery) == "user%2Btag@example.com"
+        expect("a&b=c?d;e#f g".trimmedAndEscapedForQuery) == "a%26b%3Dc%3Fd%3Be%23f%20g"
     }
 
     func testAsRedactedApiKey() {
